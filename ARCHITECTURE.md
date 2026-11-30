@@ -183,6 +183,9 @@ restricciones de fila por rol.
 | `migration_tecnicos_ciudades.sql`    | ✅ aplicada   | tabla `tecnicos_ciudades`                                    |
 | `migration_auditorias_cierres.sql`   | ✅ aplicada   | tabla `auditorias_cierres` (persistencia multiusuario)       |
 | `migration_toro_foronda.sql`         | ✅ aplicada   | cobertura Foronda en "Toro Valle" + "La Union Valle"         |
+| `migration_distrito.sql`             | ✅ aplicada   | `tecnicos.distrito`, `lotes_carga.distrito`, `idx_unico_lote_linea_base_distrito` |
+| `migration_linea_base_atomica.sql`   | ✅ aplicada   | RPC `activar_linea_base` + `auditorias_cierres.distrito`     |
+| `migration_fase4_canonizar.sql`      | ✅ aplicada   | canoniza "Los Mangos - Cali" → Cali, borra duplicado Buenaventura y filas de Medellín |
 | `migration_tecnico_documento.sql`    | redundante    | columna `documento` ya presente en `schema.sql`              |
 | `migration_sigma_fields.sql`         | redundante    | columnas de cliente ya presentes en `schema.sql`             |
 
@@ -513,4 +516,7 @@ supabase/
   migration_tecnicos_ciudades.sql      ✅ aplicada: tabla tecnicos_ciudades
   migration_auditorias_cierres.sql     ✅ aplicada: tabla auditorias_cierres
   migration_toro_foronda.sql           ✅ aplicada: cobertura Foronda (Toro Valle + La Union Valle)
+  migration_distrito.sql               ✅ aplicada: columna distrito + línea base por distrito
+  migration_linea_base_atomica.sql     ✅ aplicada: RPC activar_linea_base
+  migration_fase4_canonizar.sql        ✅ aplicada: canonización de ciudades (Fase 4, paso 13)
 ```

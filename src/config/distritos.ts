@@ -196,6 +196,11 @@ function construirIndice(distritos: readonly DistritoConfig[]): Map<string, Entr
 const INDICE_CIUDADES = construirIndice(DISTRITOS)
 const DISTRITOS_POR_ID = new Map(DISTRITOS.map((d) => [d.id, d]))
 
+/** ¿El valor corresponde a un distrito del registro? */
+export function esDistritoId(valor: unknown): valor is DistritoId {
+  return typeof valor === 'string' && DISTRITOS.some((d) => d.id === valor)
+}
+
 /** Configuración de un distrito por id. */
 export function getDistrito(id: DistritoId): DistritoConfig {
   const distrito = DISTRITOS_POR_ID.get(id)
@@ -222,6 +227,17 @@ export function esCiudadDeDistrito(
 ): boolean {
   if (!ciudad) return false
   return INDICE_CIUDADES.get(claveCiudad(ciudad))?.distrito === distritoId
+}
+
+/**
+ * Nombre canónico de la ciudad en cualquier distrito del registro (resuelve
+ * alias y prefijo de operación). Devuelve `''` si la ciudad no está registrada
+ * o está excluida (p. ej. "Villa Rica"). Úsala antes de escribir reglas,
+ * ciudades activas o catálogo: "Toro" se persiste como "Toro Valle".
+ */
+export function canonicaGlobal(ciudad: string | null | undefined): string {
+  if (!ciudad) return ''
+  return INDICE_CIUDADES.get(claveCiudad(ciudad))?.canonica ?? ''
 }
 
 /**

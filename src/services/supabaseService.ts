@@ -2,7 +2,13 @@ import { supabase } from '../lib/supabase'
 import { aplicarMatrizAsignacion, calcularPrioridad } from './assignmentEngine'
 import { limpiarBarrio, limpiarPrefijoNodo, limpiarTexto } from '../lib/normalizer'
 import { ciudadCanonica } from '../lib/zonasPermitidas'
-import { distritoDeCiudad, esCiudadDeDistrito, getDistrito } from '../config/distritos'
+import {
+  canonicaEnDistrito,
+  distritoDeCiudad,
+  esCiudadDeDistrito,
+  esDistritoId,
+  getDistrito,
+} from '../config/distritos'
 import type { DistritoId } from '../config/distritos'
 import type { Database } from '../types/database'
 import type {
@@ -54,6 +60,8 @@ const TAMANO_LOTE_BORRADO = 100
 // carga caída a mitad: se limpia al inicio de la siguiente carga del distrito.
 // El margen evita borrar el lote provisional de otra carga en curso.
 const MINUTOS_LOTE_HUERFANO = 30
+// Mismo valor que el DEFAULT de `tecnicos.distrito` en la base.
+const DISTRITO_TECNICO_POR_DEFECTO: DistritoId = 'cali_sur'
 
 /**
  * Protección de capa de servicio: rechaza ANTES de tocar la base cualquier
@@ -115,6 +123,9 @@ function mapTecnico(row: TecnicoRow): Tecnico {
   return {
     id: row.id,
     nombre: row.nombre,
+    // Un valor fuera del registro (dato legado o escrito a mano) cae en el
+    // distrito por defecto, igual que el DEFAULT de la columna.
+    distrito: esDistritoId(row.distrito) ? row.distrito : DISTRITO_TECNICO_POR_DEFECTO,
     documento: row.documento ?? undefined,
     telefono: row.telefono ?? undefined,
     placa: row.placa ?? undefined,
@@ -168,15 +179,25 @@ function chunkArray<T>(items: T[], size: number): T[][] {
   return chunks
 }
 
-/** Devuelve todos los técnicos ordenados por nombre. */
-export async function getTecnicos(): Promise<Tecnico[]> {
+/** Devuelve los técnicos de un distrito ordenados por nombre. */
+export async function getTecnicos(distrito: DistritoId): Promise<Tecnico[]> {
   const { data, error } = await supabase
     .from('tecnicos')
     .select('*')
+    .eq('distrito', distrito)
     .order('nombre', { ascending: true })
 
   if (error) throw new Error(`Error al obtener técnicos: ${error.message}`)
   return (data ?? []).map(mapTecnico)
+}
+
+/** Ids de los técnicos de un distrito (paginado). */
+async function idsTecnicosDelDistrito(distrito: DistritoId): Promise<Set<string>> {
+  const { data, error } = await leerTodasLasFilas<{ id: string }>((desde, hasta) =>
+    supabase.from('tecnicos').select('id').eq('distrito', distrito).order('id').range(desde, hasta),
+  )
+  if (error) throw new Error(`Error al obtener técnicos del distrito: ${error.message}`)
+  return new Set(data.map((t) => t.id))
 }
 
 /** Datos para crear un nuevo técnico. */
@@ -327,14 +348,23 @@ export async function eliminarTecnico(id: string): Promise<boolean> {
   return true
 }
 
-/** Devuelve las reglas de asignación con su técnico relacionado. */
-export async function getReglas(): Promise<ReglaConTecnico[]> {
+/**
+ * Devuelve las reglas de asignación de los técnicos del distrito, con su
+ * técnico relacionado. Se filtra por el distrito del TÉCNICO (no por la ciudad
+ * de la regla) para no ocultar reglas legadas; el motor de asignación no cambia.
+ */
+export async function getReglas(distrito: DistritoId): Promise<ReglaConTecnico[]> {
   const [reglasResult, tecnicosResult] = await Promise.all([
     leerTodasLasFilas<ReglaRow>((desde, hasta) =>
       supabase.from('reglas_asignacion').select('*').order('id').range(desde, hasta),
     ),
     leerTodasLasFilas<TecnicoRow>((desde, hasta) =>
-      supabase.from('tecnicos').select('*').order('id').range(desde, hasta),
+      supabase
+        .from('tecnicos')
+        .select('*')
+        .eq('distrito', distrito)
+        .order('id')
+        .range(desde, hasta),
     ),
   ])
 
@@ -345,6 +375,7 @@ export async function getReglas(): Promise<ReglaConTecnico[]> {
     throw new Error(`Error al obtener técnicos: ${tecnicosResult.error.message}`)
   }
 
+  // Solo técnicos del distrito: las reglas de técnicos de otros distritos se descartan.
   const tecnicosPorId = new Map(tecnicosResult.data.map((t) => [t.id, t]))
 
   return reglasResult.data.flatMap((regla) => {
@@ -443,11 +474,14 @@ export async function sincronizarCatalogoBarrios(
 }
 
 /**
- * Devuelve el catálogo maestro de barrios agrupado por nombre canónico de
- * ciudad. Si la tabla aún no existe (migración pendiente) devuelve un mapa
- * vacío para no romper la UI.
+ * Devuelve el catálogo maestro de barrios del distrito, agrupado por nombre
+ * canónico de ciudad. La tabla no tiene columna `distrito`: se filtra por la
+ * ciudad (las ciudades nunca se solapan entre distritos). Si la tabla aún no
+ * existe (migración pendiente) devuelve un mapa vacío para no romper la UI.
  */
-export async function getCatalogoBarrios(): Promise<Map<string, Map<string, string>>> {
+export async function getCatalogoBarrios(
+  distrito: DistritoId,
+): Promise<Map<string, Map<string, string>>> {
   const resultado = await leerTodasLasFilas<{ ciudad: string; barrio: string }>((desde, hasta) =>
     supabase.from('catalogo_barrios').select('ciudad, barrio').order('ciudad').range(desde, hasta),
   )
@@ -459,7 +493,8 @@ export async function getCatalogoBarrios(): Promise<Map<string, Map<string, stri
   }
 
   for (const fila of resultado.data) {
-    const canonica = ciudadCanonica(fila.ciudad) || fila.ciudad.trim()
+    const canonica = canonicaEnDistrito(fila.ciudad, distrito)
+    if (!canonica) continue // ciudad de otro distrito o no registrada
     const ck = limpiarTexto(canonica)
     const bk = limpiarBarrio(fila.barrio)
     if (!ck || !bk) continue
@@ -799,16 +834,23 @@ export async function reasignarServiciosActivos(distrito?: DistritoId): Promise<
   return { asignadas, desasignadas }
 }
 
-/** Devuelve las ciudades activas por técnico: `{ [tecnicoId]: string[] }`. */
-export async function getCiudadesActivas(): Promise<Record<string, string[]>> {
-  const { data, error } = await leerTodasLasFilas<{ tecnico_id: string; ciudad: string }>(
-    (desde, hasta) =>
+/**
+ * Devuelve las ciudades activas de los técnicos del distrito:
+ * `{ [tecnicoId]: string[] }`. Solo se conservan ciudades del propio distrito.
+ */
+export async function getCiudadesActivas(
+  distrito: DistritoId,
+): Promise<Record<string, string[]>> {
+  const [idsDistrito, { data, error }] = await Promise.all([
+    idsTecnicosDelDistrito(distrito),
+    leerTodasLasFilas<{ tecnico_id: string; ciudad: string }>((desde, hasta) =>
       supabase
         .from('tecnicos_ciudades')
         .select('tecnico_id, ciudad')
         .order('id')
         .range(desde, hasta),
-  )
+    ),
+  ])
 
   // Si la tabla aún no existe (migración pendiente), no romper la carga inicial.
   if (error) {
@@ -818,8 +860,9 @@ export async function getCiudadesActivas(): Promise<Record<string, string[]>> {
 
   const mapa: Record<string, string[]> = {}
   for (const fila of data) {
-    // Unifica variantes por mayúsculas/tildes a la forma canónica de la lista blanca.
-    const canonica = ciudadCanonica(fila.ciudad)
+    if (!idsDistrito.has(fila.tecnico_id)) continue
+    // Unifica variantes por mayúsculas/tildes/alias a la forma canónica del distrito.
+    const canonica = canonicaEnDistrito(fila.ciudad, distrito)
     if (!canonica) continue
     const lista = (mapa[fila.tecnico_id] ??= [])
     if (!lista.includes(canonica)) lista.push(canonica)

@@ -247,13 +247,13 @@ export function DetalleTecnicoTerritorio({
 
   useEffect(() => {
     let vigente = true
-    void getCatalogoBarrios().then((mapa) => {
+    void getCatalogoBarrios(tecnico.distrito).then((mapa) => {
       if (vigente) setCatalogoBarrios(mapa)
     })
     return () => {
       vigente = false
     }
-  }, [])
+  }, [tecnico.distrito])
 
   // Barrios por ciudad: Map<limpiarTexto(ciudad), Map<limpiarBarrio(barrio), nombreLegible>>.
   // La clave canónica `limpiarBarrio` fusiona variantes de nodo comercial

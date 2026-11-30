@@ -1,10 +1,14 @@
 // Tipos de dominio para MillaOps Hub
 
+import type { DistritoId } from '../config/distritos'
+
 export type RolTecnico = 'patrulla' | 'operador'
 
 export interface Tecnico {
   id: string
   nombre: string
+  /** Distrito al que pertenece la ficha (`tecnicos.distrito`). */
+  distrito: DistritoId
   documento?: string
   telefono?: string
   placa?: string

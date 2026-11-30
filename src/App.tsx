@@ -136,10 +136,10 @@ function App() {
           tiposCierresData,
           cierresData,
         ] = await Promise.all([
-          getTecnicos(),
-          getReglas(),
+          getTecnicos(distritoId),
+          getReglas(distritoId),
           getServiciosActivos(distritoId),
-          getCiudadesActivas(),
+          getCiudadesActivas(distritoId),
           // Defensivo: si la migración de categorización aún no existe, no rompe la carga.
           obtenerCategoriasServicios().catch(() => null),
           obtenerTiposNoDespachables().catch(() => null),
@@ -220,14 +220,14 @@ function App() {
 
   const refrescarTerritorio = useCallback(async () => {
     const [reglasData, tecnicosData, ciudadesData] = await Promise.all([
-      getReglas(),
-      getTecnicos(),
-      getCiudadesActivas(),
+      getReglas(distritoId),
+      getTecnicos(distritoId),
+      getCiudadesActivas(distritoId),
     ])
     setReglas(reglasData)
     setTecnicos(tecnicosData)
     setCiudadesActivas(ciudadesData)
-  }, [])
+  }, [distritoId])
 
   const refrescarServicios = useCallback(async () => {
     const serviciosData = await getServiciosActivos(distritoId)
@@ -326,7 +326,7 @@ function App() {
 
       try {
         // Reglas territoriales activas (si el estado local está vacío, se consulta).
-        const reglasActivas = reglas.length > 0 ? reglas : await getReglas()
+        const reglasActivas = reglas.length > 0 ? reglas : await getReglas(distritoId)
 
         const resumen = await ejecutarIntake({
           fuente: crearFuenteArchivoSigma(file),

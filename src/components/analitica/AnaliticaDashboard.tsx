@@ -4,6 +4,7 @@ import type { Servicio, Tecnico } from '../../types'
 import type { ResultadoCierres } from '../../services/reconciliationService'
 import type { ToastVariant } from '../ToastContainer'
 import { ciudadCanonica, esSucursalAutorizada } from '../../lib/zonasPermitidas'
+import { useDistrito } from '../../hooks/useDistrito'
 import { MultiSelectFilter, type MultiSelectOpcion } from '../MultiSelectFilter'
 import { Modal } from '../Modal'
 import { FileUpload } from '../FileUpload'
@@ -39,6 +40,7 @@ export function AnaliticaDashboard({
   notificar,
   resultadoCierres,
 }: AnaliticaDashboardProps) {
+  const { distritoId } = useDistrito()
   const [sucursalesSeleccionadas, setSucursalesSeleccionadas] = useState<string[]>([])
   // Selección múltiple de técnicos; puede incluir 'sin_asignar' como pseudo-técnico.
   const [tecnicosSeleccionadosIds, setTecnicosSeleccionadosIds] = useState<string[]>([])
@@ -82,14 +84,14 @@ export function AnaliticaDashboard({
     const resultado: Tecnico[] = []
     for (const id of tecnicosSeleccionadosIds) {
       if (id === SIN_ASIGNAR_ID) {
-        resultado.push({ id: SIN_ASIGNAR_ID, nombre: 'Sin Asignar', activo: true })
+        resultado.push({ id: SIN_ASIGNAR_ID, nombre: 'Sin Asignar', distrito: distritoId, activo: true })
         continue
       }
       const t = tecnicos.find((x) => x.id === id)
       if (t) resultado.push(t)
     }
     return resultado
-  }, [tecnicos, tecnicosSeleccionadosIds])
+  }, [tecnicos, tecnicosSeleccionadosIds, distritoId])
 
   // Órdenes de TODOS los técnicos seleccionados (unión de sus despachos).
   const serviciosSeleccionados = useMemo(() => {
