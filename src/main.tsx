@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
 import { ErrorBoundary } from './components/ErrorBoundary.tsx'
+import { DistritoProvider } from './context/DistritoProvider.tsx'
 
 const rootElement = document.getElementById('root')
 
@@ -13,7 +14,9 @@ if (!rootElement) {
 createRoot(rootElement).render(
   <StrictMode>
     <ErrorBoundary>
-      <App />
+      <DistritoProvider>
+        <App />
+      </DistritoProvider>
     </ErrorBoundary>
   </StrictMode>,
 )

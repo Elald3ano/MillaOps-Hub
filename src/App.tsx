@@ -9,6 +9,10 @@ import { CierresTecnicos } from './components/analitica/CierresTecnicos'
 import { AuditoriaCierresDashboard } from './components/cierres/AuditoriaCierresDashboard'
 import { ToastContainer, type Toast, type ToastVariant } from './components/ToastContainer'
 import { PdfExportModal } from './components/PdfExportModal'
+import { SelectorDistrito } from './components/SelectorDistrito'
+import { DistritoEnPreparacion } from './components/DistritoEnPreparacion'
+import { useDistrito } from './hooks/useDistrito'
+import { distritoConDatosHabilitados } from './config/faseIntake'
 import { aplicarMatrizAsignacion } from './services/assignmentEngine'
 import { isSupabaseConfigured } from './lib/supabase'
 import {
@@ -50,6 +54,12 @@ const ControlInstalaciones = lazy(() =>
 const MAX_TOASTS = 4
 
 function App() {
+  // Distrito activo (comodidad de navegación). Mientras la carga por distrito
+  // no exista (Fases 3 y 4), solo los distritos habilitados ven módulos y
+  // datos: el resto ve "Distrito en preparación". Ver `config/faseIntake.ts`.
+  const { distritoId } = useDistrito()
+  const distritoBloqueado = !distritoConDatosHabilitados(distritoId)
+
   // Datos
   const [tecnicos, setTecnicos] = useState<Tecnico[]>([])
   const [reglas, setReglas] = useState<ReglaConTecnico[]>([])
@@ -488,6 +498,12 @@ function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Distrito activo: bloqueado mientras se procesa un informe, para
+                que la carga en curso no cambie de distrito a mitad de camino. */}
+            <SelectorDistrito deshabilitado={procesando} />
+
+            {!distritoBloqueado && (
+            <>
             {/* Despacho activo */}
             <div className="flex items-center gap-2 rounded-lg bg-white/5 px-3 py-2 ring-1 ring-white/10">
               <Database className="size-4 shrink-0 text-slate-300" />
@@ -500,6 +516,8 @@ function App() {
                 </p>
               </div>
             </div>
+            </>
+            )}
 
             {/* Estado de conexión */}
             <span
@@ -513,6 +531,8 @@ function App() {
               {conexionInfo.label}
             </span>
 
+            {!distritoBloqueado && (
+            <>
             <button
               type="button"
               onClick={() => setPdfAbierto(true)}
@@ -541,6 +561,8 @@ function App() {
               <RefreshCw className={cn('size-4', cargando && 'animate-spin')} />
               Actualizar
             </button>
+            </>
+            )}
 
             {/* Firma del autor (discreta, no invasiva) */}
             <a
@@ -584,7 +606,9 @@ function App() {
           </div>
         )}
 
-        {cargando ? (
+        {distritoBloqueado ? (
+          <DistritoEnPreparacion />
+        ) : cargando ? (
           <div className="flex min-h-[50vh] flex-col items-center justify-center gap-3 text-slate-500">
             <RefreshCw className="size-6 animate-spin" />
             <p className="text-sm">Cargando datos de Supabase…</p>
@@ -713,7 +737,7 @@ function App() {
       </main>
 
       <PdfExportModal
-        abierto={pdfAbierto}
+        abierto={pdfAbierto && !distritoBloqueado}
         onCerrar={() => setPdfAbierto(false)}
         servicios={serviciosActivos}
         tecnicos={tecnicos}
