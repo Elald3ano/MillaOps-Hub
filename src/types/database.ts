@@ -222,6 +222,7 @@ export type Database = {
           datos_resultado: ResultadoCierres
           creado_por: string
           created_at: string
+          distrito: string
         }
         Insert: {
           id?: string
@@ -234,6 +235,7 @@ export type Database = {
           datos_resultado: ResultadoCierres
           creado_por?: string
           created_at?: string
+          distrito?: string
         }
         Update: {
           id?: string
@@ -246,6 +248,7 @@ export type Database = {
           datos_resultado?: ResultadoCierres
           creado_por?: string
           created_at?: string
+          distrito?: string
         }
         Relationships: []
       }
@@ -413,7 +416,13 @@ export type Database = {
       }
     }
     Views: Record<string, never>
-    Functions: Record<string, never>
+    Functions: {
+      /** migration_linea_base_atomica.sql: activa el lote como línea base de su distrito. */
+      activar_linea_base: {
+        Args: { p_distrito: string; p_lote: string }
+        Returns: number
+      }
+    }
     Enums: Record<string, never>
     CompositeTypes: Record<string, never>
   }

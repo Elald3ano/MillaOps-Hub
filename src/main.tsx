@@ -1,7 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
-import App from './App.tsx'
+import { AppPorDistrito } from './AppPorDistrito.tsx'
 import { ErrorBoundary } from './components/ErrorBoundary.tsx'
 import { DistritoProvider } from './context/DistritoProvider.tsx'
 
@@ -15,7 +15,7 @@ createRoot(rootElement).render(
   <StrictMode>
     <ErrorBoundary>
       <DistritoProvider>
-        <App />
+        <AppPorDistrito />
       </DistritoProvider>
     </ErrorBoundary>
   </StrictMode>,

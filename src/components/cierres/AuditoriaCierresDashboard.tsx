@@ -8,6 +8,7 @@ import {
 } from '../../services/reconciliationService'
 import { extraerFechaDeNombreSigma, formatearFechaHora } from '../../lib/dateParser'
 import { guardarAuditoriaCierres } from '../../services/supabaseService'
+import { useDistrito } from '../../hooks/useDistrito'
 import { cn } from '../../lib/utils'
 import { RankingCierres } from './RankingCierres'
 import { RadiografiaCierres } from './RadiografiaCierres'
@@ -135,6 +136,8 @@ export function AuditoriaCierresDashboard({
   onFechaCorteAnterior,
   onFechaCorteActual,
 }: AuditoriaCierresDashboardProps) {
+  // La auditoría se guarda en el distrito activo (la última se lee por distrito).
+  const { distritoId } = useDistrito()
   const [archivoAyer, setArchivoAyer] = useState<File | null>(null)
   const [usarDespachoActivo, setUsarDespachoActivo] = useState(true)
   const [archivoHoy, setArchivoHoy] = useState<File | null>(null)
@@ -192,7 +195,7 @@ export function AuditoriaCierresDashboard({
 
       // Persistencia multiusuario en la nube.
       try {
-        await guardarAuditoriaCierres({
+        await guardarAuditoriaCierres(distritoId, {
           nombre_archivo_anterior: archivoAyer.name,
           fecha_corte_anterior: (fechaAnterior ?? new Date()).toISOString(),
           nombre_archivo_actual: usarDespachoActivo

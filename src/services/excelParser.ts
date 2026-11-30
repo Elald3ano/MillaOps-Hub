@@ -352,6 +352,11 @@ export interface ParseoSigma {
    * archivo. Es el conjunto que alimenta `servicios_cierres`.
    */
   cierresRecientes: CierreTecnico[]
+  /**
+   * Filas descartadas por jurisdicción: ciudades que no pertenecen al
+   * distrito (incluidas las excluidas explícitas, p. ej. Villa Rica).
+   */
+  ignoradas: number
 }
 
 /** Días de la ventana deslizante de cierres. */
@@ -498,7 +503,7 @@ export async function parseServiciosSigma(
     `[Parser] Órdenes leídas de tu zona: ${servicios.length} | Descartadas de otras zonas: ${descartadas} | Abiertas: ${abiertos.length} | Cerradas: ${cerrados.length} | Instalaciones: ${instalaciones.length} | Cierres última semana: ${cierresRecientes.length}`,
   )
 
-  return { abiertos, cerrados, instalaciones, cierresRecientes }
+  return { abiertos, cerrados, instalaciones, cierresRecientes, ignoradas: descartadas }
 }
 
 /**

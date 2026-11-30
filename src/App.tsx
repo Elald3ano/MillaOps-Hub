@@ -13,8 +13,9 @@ import { SelectorDistrito } from './components/SelectorDistrito'
 import { DistritoEnPreparacion } from './components/DistritoEnPreparacion'
 import { useDistrito } from './hooks/useDistrito'
 import { distritoConDatosHabilitados } from './config/faseIntake'
-import { aplicarMatrizAsignacion } from './services/assignmentEngine'
 import { isSupabaseConfigured } from './lib/supabase'
+import { ejecutarIntake, lineaResumenIntake } from './services/intake/ejecutarIntake'
+import { crearFuenteArchivoSigma } from './services/intake/fuenteArchivoSigma'
 import {
   actualizarCategoriaServicio,
   eliminarNovedadInstalacion,
@@ -31,9 +32,6 @@ import {
   obtenerTiposInstalaciones,
   obtenerTiposNoDespachables,
   reasignarServiciosActivos,
-  reemplazarCierresRecientes,
-  reemplazarInstalacionesActivas,
-  reemplazarServiciosActivos,
 } from './services/supabaseService'
 import type { CategoriaConServicios, CierreTecnico, EntradaNovedadInstalacion, NovedadInstalacion, ReglaConTecnico, Servicio, ServicioNuevo, Tecnico } from './types'
 import type { ResultadoCierres } from './services/reconciliationService'
@@ -140,7 +138,7 @@ function App() {
         ] = await Promise.all([
           getTecnicos(),
           getReglas(),
-          getServiciosActivos(),
+          getServiciosActivos(distritoId),
           getCiudadesActivas(),
           // Defensivo: si la migración de categorización aún no existe, no rompe la carga.
           obtenerCategoriasServicios().catch(() => null),
@@ -148,12 +146,12 @@ function App() {
           obtenerTiposInstalaciones().catch(() => null),
           // Tolerante: la tabla de novedades puede no existir (migración pendiente).
           obtenerNovedadesInstalaciones(),
-          // Persistencia cíclica: recupera las instalaciones tras un F5.
-          obtenerInstalacionesActivas(),
+          // Persistencia cíclica: recupera las instalaciones del distrito tras un F5.
+          obtenerInstalacionesActivas(distritoId),
           // Claves de "Servicios Técnicos" para la ventana de cierres.
           obtenerTiposCierresTecnicos().catch(() => null),
-          // Cierres de la última semana (degrada a [] si falta la tabla).
-          obtenerCierresRecientes(),
+          // Cierres de la última semana del distrito (degrada a [] si falta la tabla).
+          obtenerCierresRecientes(distritoId),
         ])
 
         setTecnicos(tecnicosData)
@@ -181,7 +179,7 @@ function App() {
         setCargando(false)
       }
     },
-    [notificar],
+    [notificar, distritoId],
   )
 
   useEffect(() => {
@@ -194,7 +192,7 @@ function App() {
   // para compañeros). Silencioso si la tabla aún no existe (migración pendiente).
   const cargarUltimaAuditoria = useCallback(async () => {
     try {
-      const ultima = await getUltimaAuditoriaCierres()
+      const ultima = await getUltimaAuditoriaCierres(distritoId)
       if (!ultima) return
       setResultadoCierres(ultima.datos_resultado)
       setCorteAyerNombre(ultima.nombre_archivo_anterior)
@@ -208,7 +206,7 @@ function App() {
     } catch {
       // Silencioso: la tabla puede no existir aún (migración pendiente).
     }
-  }, [])
+  }, [distritoId])
 
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect
@@ -232,9 +230,9 @@ function App() {
   }, [])
 
   const refrescarServicios = useCallback(async () => {
-    const serviciosData = await getServiciosActivos()
+    const serviciosData = await getServiciosActivos(distritoId)
     setServiciosActivos(serviciosData)
-  }, [])
+  }, [distritoId])
 
   // Refresca territorio + servicios tras guardar una cuadrilla.
   const refrescarTrasGuardarCuadrilla = useCallback(async () => {
@@ -258,7 +256,7 @@ function App() {
   const handleSincronizar = useCallback(async () => {
     setSincronizando(true)
     try {
-      const { asignadas, desasignadas } = await reasignarServiciosActivos()
+      const { asignadas, desasignadas } = await reasignarServiciosActivos(distritoId)
       await refrescarServicios()
       notificar(
         `Matriz sincronizada: ${asignadas} asignadas, ${desasignadas} liberadas.`,
@@ -272,7 +270,7 @@ function App() {
     } finally {
       setSincronizando(false)
     }
-  }, [refrescarServicios, notificar])
+  }, [refrescarServicios, notificar, distritoId])
 
   // Persiste el cambio de categoría y refresca intake (categorías + exclusiones).
   const reasignarCategoria = useCallback(
@@ -318,120 +316,87 @@ function App() {
     return resultado.sort((a, b) => a.localeCompare(b))
   }, [categorias, serviciosActivos])
 
+  // Intake: la entrada de datos pasa por el adaptador (`FuenteIntake`) y el
+  // orquestador `ejecutarIntake`, confinado al distrito activo. Las
+  // protecciones (vacío, filas de otro distrito) viven en la capa de servicio.
   const handleProcesar = useCallback(
     async (file: File, ciudadFiltro: string | undefined): Promise<boolean> => {
       setProcesando(true)
-      const nombre = `${file.name.replace(/\.(xlsx|xls)$/i, '')} — ${format(new Date(), 'dd MMM yyyy HH:mm', { locale: es })}`
+      const nombre = `${file.name.replace(/\.(xlsx|xls|csv)$/i, '')} — ${format(new Date(), 'dd MMM yyyy HH:mm', { locale: es })}`
 
       try {
-        // 1. Parseo del Excel con bifurcación abiertas/cerradas (xlsx diferido).
-        //    Las órdenes de "Instalaciones y Traslados" se desvían al módulo de
-        //    instalaciones y NO se persisten en `servicios` (protege la cuota).
-        const { parseServiciosSigma } = await import('./services/excelParser')
-        const { abiertos, cerrados, instalaciones, cierresRecientes } = await parseServiciosSigma(
-          file,
-          {
-            ciudadFiltro,
-            tiposInstalaciones,
-            tiposCierres,
-          },
-        )
+        // Reglas territoriales activas (si el estado local está vacío, se consulta).
+        const reglasActivas = reglas.length > 0 ? reglas : await getReglas()
 
-        // Se reemplaza el universo de instalaciones con el del reporte vigente.
-        setServiciosInstalaciones(instalaciones)
+        const resumen = await ejecutarIntake({
+          fuente: crearFuenteArchivoSigma(file),
+          distrito: distritoId,
+          nombreLote: nombre,
+          tiposNoDespachables,
+          tiposInstalaciones,
+          tiposCierres,
+          reglas: reglasActivas,
+          ciudadFiltro,
+        })
+        const linea = lineaResumenIntake(resumen)
 
-        // Persistencia cíclica en segundo plano: el tablero NO espera a que
-        // Supabase responda, pero un fallo se avisa (sin romper el despacho).
-        void reemplazarInstalacionesActivas(instalaciones)
-          .then((n) => {
-            console.log(`[Instalaciones] Persistidas ${n} órdenes en Supabase.`)
-          })
-          .catch((error: unknown) => {
-            notificar(
-              error instanceof Error
-                ? `Instalaciones guardadas solo en memoria: ${error.message}`
-                : 'Instalaciones guardadas solo en memoria (fallo de Supabase).',
-              'error',
-            )
-          })
-
-        // Cierres de la última semana: se persisten junto con el reporte.
-        // Es un reemplazo total del paquete de 7 días (ventana deslizante).
-        setCierresRecientes(cierresRecientes)
-        void reemplazarCierresRecientes(cierresRecientes)
-          .then((n) => {
-            console.log(`[Cierres] Persistidos ${n} cierres de la última semana.`)
-          })
-          .catch((error: unknown) => {
-            notificar(
-              error instanceof Error
-                ? `Cierres guardados solo en pantalla: ${error.message}`
-                : 'Cierres guardados solo en pantalla (fallo de Supabase).',
-              'error',
-            )
-          })
-
-        if (abiertos.length === 0 && cerrados.length === 0) {
+        // El archivo no trae nada del distrito activo: no se tocó nada (ni la
+        // base ni la memoria de la pantalla).
+        if (resumen.despacho === 'vacio') {
           notificar(
-            instalaciones.length > 0
-              ? `El archivo solo contiene ${instalaciones.length} instalaciones: revisa el Control de Instalaciones.`
-              : ciudadFiltro
-                ? `No se encontraron servicios para la ciudad "${ciudadFiltro}".`
-                : 'El archivo no contiene servicios válidos.',
-            instalaciones.length > 0 ? 'info' : 'error',
-          )
-          return instalaciones.length > 0
-        }
-
-        // Solo hay cerradas: se conservan para auditoría sin tocar el despacho.
-        if (abiertos.length === 0) {
-          setServiciosCerrados(cerrados)
-          notificar(
-            `El archivo solo contiene órdenes cerradas: ${cerrados.length} registradas · ${cierresRecientes.length} en la última semana.`,
-            'info',
-          )
-          return true
-        }
-
-        // Fail-open: se omiten solo los tipos mapeados a una categoría con activo_despacho = false.
-        const filtrados = abiertos.filter(
-          (servicio) => !tiposNoDespachables.has(limpiarTexto(servicio.tipo_servicio)),
-        )
-        const omitidos = abiertos.length - filtrados.length
-
-        if (filtrados.length === 0) {
-          notificar(
-            `Las ${abiertos.length} órdenes abiertas pertenecen a categorías excluidas del despacho.`,
+            ciudadFiltro
+              ? `El archivo no trae órdenes de "${ciudadFiltro}" en ${resumen.nombreDistrito} (${resumen.ignoradas} ignoradas de otras ciudades). No se modificó nada.`
+              : `El archivo no trae órdenes de ${resumen.nombreDistrito}: 0 cargadas · ${resumen.ignoradas} ignoradas de otras ciudades. No se modificó nada.`,
             'error',
           )
           return false
         }
 
-        // 2. Reglas territoriales activas (si el estado local está vacío, se consulta).
-        let reglasActivas = reglas
-        if (reglasActivas.length === 0) {
-          reglasActivas = await getReglas()
+        // La memoria solo se reemplaza con conjuntos no vacíos: un reporte sin
+        // instalaciones o sin cierres no vacía lo que ya se ve en pantalla.
+        if (resumen.instalaciones.length > 0) setServiciosInstalaciones(resumen.instalaciones)
+        if (resumen.cierresRecientes.length > 0) setCierresRecientes(resumen.cierresRecientes)
+        // Las cerradas del reporte quedan en memoria para la auditoría.
+        if (resumen.cerrados.length > 0) setServiciosCerrados(resumen.cerrados)
+        for (const aviso of resumen.avisos) notificar(aviso, 'error')
+
+        const instalacionesTxt =
+          resumen.instalaciones.length > 0
+            ? ` · ${resumen.instalaciones.length} instalaciones desviadas`
+            : ''
+
+        switch (resumen.despacho) {
+          case 'reemplazado': {
+            // Refrescar el estado con los servicios persistidos (ids reales).
+            await cargarDatos(true)
+            const omitidasTxt =
+              resumen.omitidasPorCategoria > 0
+                ? ` · ${resumen.omitidasPorCategoria} omitidas por categoría`
+                : ''
+            notificar(
+              `${linea}. Despacho listo: ${resumen.despachadas} órdenes abiertas (${resumen.asignadas} asignadas) · ${resumen.cerrados.length} cerradas en auditoría${instalacionesTxt}${omitidasTxt}.`,
+              'success',
+            )
+            return true
+          }
+          case 'sin_abiertas':
+            notificar(
+              `${linea}. Sin órdenes abiertas: ${resumen.cerrados.length} cerradas · ${resumen.cierresRecientes.length} en la última semana${instalacionesTxt}. El despacho vigente se conserva.`,
+              'info',
+            )
+            return true
+          case 'todo_excluido':
+            notificar(
+              `${linea}. Las ${resumen.abiertas} órdenes abiertas pertenecen a categorías excluidas del despacho: el despacho vigente se conserva.`,
+              'error',
+            )
+            return false
+          case 'error':
+            notificar(`${linea}. ${resumen.errorDespacho ?? 'No se pudo cargar el despacho.'}`, 'error')
+            return false
+          default:
+            return false
         }
-        console.log(`[Asignacion] Reglas activas disponibles: ${reglasActivas.length}`)
-
-        // 3. Asignación directa con la matriz (solo órdenes abiertas despachables).
-        const asignados = aplicarMatrizAsignacion(filtrados, reglasActivas)
-
-        // 4. Reemplazar el despacho activo en Supabase (solo abiertas).
-        await reemplazarServiciosActivos(nombre, asignados)
-
-        // 5. Las cerradas quedan únicamente en memoria para la auditoría.
-        setServiciosCerrados(cerrados)
-
-        // 6. Refrescar el estado con los servicios persistidos (ids reales).
-        await cargarDatos(true)
-
-        const asignadosCount = asignados.filter((s) => s.tecnico_id !== null).length
-        notificar(
-          `Despacho listo: ${asignados.length} órdenes abiertas (${asignadosCount} asignadas) · ${cerrados.length} cerradas en auditoría${instalaciones.length > 0 ? ` · ${instalaciones.length} instalaciones desviadas` : ''}${omitidos > 0 ? ` · ${omitidos} omitidas por categoría` : ''}.`,
-          'success',
-        )
-        return true
       } catch (error) {
         notificar(
           error instanceof Error ? error.message : 'No se pudo procesar el archivo.',
@@ -442,7 +407,7 @@ function App() {
         setProcesando(false)
       }
     },
-    [reglas, cargarDatos, notificar, tiposNoDespachables, tiposInstalaciones, tiposCierres],
+    [reglas, cargarDatos, notificar, tiposNoDespachables, tiposInstalaciones, tiposCierres, distritoId],
   )
 
   // Guarda (upsert) una novedad de instalación y actualiza el mapa en memoria.

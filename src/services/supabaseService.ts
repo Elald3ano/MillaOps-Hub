@@ -1,7 +1,9 @@
 import { supabase } from '../lib/supabase'
 import { aplicarMatrizAsignacion, calcularPrioridad } from './assignmentEngine'
 import { limpiarBarrio, limpiarPrefijoNodo, limpiarTexto } from '../lib/normalizer'
-import { ciudadCanonica, esSucursalAutorizada } from '../lib/zonasPermitidas'
+import { ciudadCanonica } from '../lib/zonasPermitidas'
+import { distritoDeCiudad, esCiudadDeDistrito, getDistrito } from '../config/distritos'
+import type { DistritoId } from '../config/distritos'
 import type { Database } from '../types/database'
 import type {
   CategoriaConServicios,
@@ -45,6 +47,37 @@ const TAMANO_LOTE_INSERCION = 500
 const TAMANO_LOTE_ACTUALIZACION = 200
 // PostgREST trunca las LECTURAS a 1.000 filas por defecto; se pagina por lotes.
 const TAMANO_PAGINA_LECTURA = 1000
+// Borrado por ids: 100 UUID por petición mantiene la URL corta y cada DELETE
+// muy por debajo del `statement_timeout` de 3 s del rol anon.
+const TAMANO_LOTE_BORRADO = 100
+// Un lote provisional (no línea base) más antiguo que esto es un resto de una
+// carga caída a mitad: se limpia al inicio de la siguiente carga del distrito.
+// El margen evita borrar el lote provisional de otra carga en curso.
+const MINUTOS_LOTE_HUERFANO = 30
+
+/**
+ * Protección de capa de servicio: rechaza ANTES de tocar la base cualquier
+ * conjunto que contenga filas de otro distrito. Así ningún llamador (la UI de
+ * hoy o una conexión directa futura) puede escribir datos en el distrito
+ * equivocado ni borrar lo de un distrito con datos de otro.
+ */
+function validarPertenenciaDistrito(
+  items: ReadonlyArray<{ ciudad: string }>,
+  distrito: DistritoId,
+  etiqueta: string,
+): void {
+  const ajenas = new Set<string>()
+  for (const item of items) {
+    if (!esCiudadDeDistrito(item.ciudad, distrito)) ajenas.add(item.ciudad || '(sin ciudad)')
+  }
+  if (ajenas.size > 0) {
+    const muestra = [...ajenas].slice(0, 5).join(', ')
+    throw new Error(
+      `Carga de ${etiqueta} rechazada: hay filas que no pertenecen a ${getDistrito(distrito).nombre} ` +
+        `(${muestra}${ajenas.size > 5 ? '…' : ''}). No se modificó nada.`,
+    )
+  }
+}
 
 /**
  * Lee TODAS las filas de una consulta paginando con `.range()`.
@@ -321,12 +354,17 @@ export async function getReglas(): Promise<ReglaConTecnico[]> {
   })
 }
 
-/** Devuelve los servicios activos del despacho (conjunto de trabajo actual). */
-export async function getServiciosActivos(): Promise<Servicio[]> {
+/**
+ * Devuelve los servicios activos del despacho de un distrito (su línea base).
+ * El índice único `idx_unico_lote_linea_base_distrito` garantiza como máximo
+ * una línea base por distrito, así que `.maybeSingle()` es seguro.
+ */
+export async function getServiciosActivos(distrito: DistritoId): Promise<Servicio[]> {
   const { data: lote, error: loteError } = await supabase
     .from('lotes_carga')
     .select('id')
     .eq('es_linea_base', true)
+    .eq('distrito', distrito)
     .maybeSingle()
 
   if (loteError) throw new Error(`Error al obtener el despacho activo: ${loteError.message}`)
@@ -346,8 +384,8 @@ export async function getServiciosActivos(): Promise<Servicio[]> {
     throw new Error(`Error al obtener los servicios: ${serviciosError.message}`)
   }
 
-  // Lista blanca de jurisdicción: excluye órdenes de zonas ajenas.
-  return servicios.map(mapServicio).filter((s) => esSucursalAutorizada(s.ciudad))
+  // Lista blanca de jurisdicción del distrito: excluye órdenes de zonas ajenas.
+  return servicios.map(mapServicio).filter((s) => esCiudadDeDistrito(s.ciudad, distrito))
 }
 
 /**
@@ -433,68 +471,151 @@ export async function getCatalogoBarrios(): Promise<Map<string, Map<string, stri
   return mapa
 }
 
+/** Resultado de reemplazar el despacho de un distrito. */
+export interface ResultadoReemplazoDespacho {
+  /** `true` si no se tocó nada (conjunto vacío): la línea base vigente sigue. */
+  omitido: boolean
+  insertados: number
+  /** Lotes anteriores del distrito eliminados al activar la nueva línea base. */
+  lotesReemplazados: number
+}
+
 /**
- * Reemplaza el despacho activo: borra los lotes anteriores (cascade elimina sus
- * servicios) y guarda el nuevo conjunto como el despacho actual.
+ * Borra un lote provisional que no llegó a activarse. Nunca toca una línea
+ * base (filtro `es_linea_base = false`). Es de mejor esfuerzo: si falla (p. ej.
+ * sin red), el lote queda huérfano y lo limpia la siguiente carga del distrito.
  */
-export async function reemplazarServiciosActivos(
-  nombre: string,
-  servicios: ServicioNuevo[],
-): Promise<void> {
-  // 1. Borrar todos los lotes anteriores (cascade elimina sus servicios).
-  const { error: delError } = await supabase
+async function descartarLoteProvisional(loteId: string): Promise<void> {
+  const { error } = await supabase
     .from('lotes_carga')
     .delete()
-    .neq('id', '00000000-0000-0000-0000-000000000000')
+    .eq('id', loteId)
+    .eq('es_linea_base', false)
+  if (error) {
+    console.warn('[reemplazarServiciosActivos] No se pudo descartar el lote provisional:', error.message)
+  }
+}
 
-  if (delError) throw new Error(`Error al limpiar el despacho anterior: ${delError.message}`)
+/**
+ * Reemplaza el despacho activo de UN distrito sin dejarlo nunca sin línea base.
+ *
+ * Carga por etapas: la línea base vigente del distrito no se toca hasta el
+ * último paso, que es atómico en la base de datos.
+ *   0. Protecciones: conjunto vacío → no se toca nada; filas de otro distrito
+ *      → error antes de escribir.
+ *   1. Limpia lotes provisionales huérfanos del distrito (> 30 min).
+ *   2. Crea el lote provisional (`es_linea_base = false`, `total_servicios` =
+ *      cantidad final) e inserta sus servicios por bloques de 500.
+ *   3. `activar_linea_base` (RPC, una transacción): verifica que el lote está
+ *      completo, lo promueve y borra los demás lotes DEL DISTRITO (la cascada
+ *      solo alcanza sus servicios). Ver migration_linea_base_atomica.sql.
+ *   4. Nutre el catálogo maestro de barrios.
+ * Si algo falla antes del paso 3, se descarta el lote provisional y la línea
+ * base anterior queda intacta.
+ */
+export async function reemplazarServiciosActivos(
+  distrito: DistritoId,
+  nombre: string,
+  servicios: ServicioNuevo[],
+): Promise<ResultadoReemplazoDespacho> {
+  const nombreDistrito = getDistrito(distrito).nombre
 
-  // 2. Crear el nuevo lote activo.
+  // 0. Protecciones de capa de servicio (antes de cualquier escritura).
+  if (servicios.length === 0) return { omitido: true, insertados: 0, lotesReemplazados: 0 }
+  validarPertenenciaDistrito(servicios, distrito, 'despacho')
+
+  // 1. Restos de cargas caídas a mitad en este distrito (nunca una línea base).
+  const limiteHuerfanos = new Date(Date.now() - MINUTOS_LOTE_HUERFANO * 60_000).toISOString()
+  const { error: huerfanosError } = await supabase
+    .from('lotes_carga')
+    .delete()
+    .eq('distrito', distrito)
+    .eq('es_linea_base', false)
+    .lt('created_at', limiteHuerfanos)
+  if (huerfanosError) {
+    throw new Error(
+      `No se pudo preparar la carga de ${nombreDistrito}: ${huerfanosError.message}. No se modificó nada.`,
+    )
+  }
+
+  // 2. Lote provisional: todavía NO es línea base, así que no compite con la
+  //    vigente ni la reemplaza hasta que se active.
   const { data: lote, error: loteError } = await supabase
     .from('lotes_carga')
     .insert({
       nombre,
       fecha_corte: new Date().toISOString(),
-      es_linea_base: true,
+      es_linea_base: false,
       total_servicios: servicios.length,
+      distrito,
     })
     .select('id')
     .single()
 
-  if (loteError) throw new Error(`Error al crear el despacho: ${loteError.message}`)
-
-  // 3. Insertar servicios en chunks.
-  for (const chunk of chunkArray(servicios, TAMANO_LOTE_INSERCION)) {
-    // Se construyen explícitamente solo las columnas de la tabla: `tecnico_sigma`
-    // y `fecha_cierre` son informativos del reporte y NO existen en `servicios`.
-    const filas: Database['public']['Tables']['servicios']['Insert'][] = chunk.map(
-      (servicio) => ({
-        lote_id: lote.id,
-        numero_orden: servicio.numero_orden,
-        ciudad: servicio.ciudad,
-        barrio: servicio.barrio,
-        direccion: servicio.direccion ?? null,
-        tipo_servicio: servicio.tipo_servicio,
-        nombre_cliente: servicio.nombre_cliente ?? null,
-        telefono_cliente: servicio.telefono_cliente ?? null,
-        referencia_pago: servicio.referencia_pago ?? null,
-        identificacion: servicio.identificacion ?? null,
-        estado_sigma: servicio.estado_sigma ?? null,
-        fecha_creacion: servicio.fecha_creacion,
-        dias_antiguedad: servicio.dias_antiguedad,
-        tecnico_id: servicio.tecnico_id,
-        estado: servicio.estado,
-      }),
+  if (loteError) {
+    throw new Error(
+      `No se pudo crear el despacho de ${nombreDistrito}: ${loteError.message}. No se modificó nada.`,
     )
-    const { error } = await supabase.from('servicios').insert(filas)
-    if (error) throw new Error(`Error al insertar servicios: ${error.message}`)
   }
 
-  // 4. Nutrir el catálogo maestro con los barrios de este corte. Es acumulativo:
-  //    un barrio visto hoy sigue visible aunque mañana quede sin órdenes.
+  let lotesReemplazados = 0
+  try {
+    // Bloques de 500: cada INSERT cabe holgadamente en el statement_timeout de 3 s.
+    for (const chunk of chunkArray(servicios, TAMANO_LOTE_INSERCION)) {
+      // Se construyen explícitamente solo las columnas de la tabla: `tecnico_sigma`
+      // y `fecha_cierre` son informativos del reporte y NO existen en `servicios`.
+      const filas: Database['public']['Tables']['servicios']['Insert'][] = chunk.map(
+        (servicio) => ({
+          lote_id: lote.id,
+          numero_orden: servicio.numero_orden,
+          ciudad: servicio.ciudad,
+          barrio: servicio.barrio,
+          direccion: servicio.direccion ?? null,
+          tipo_servicio: servicio.tipo_servicio,
+          nombre_cliente: servicio.nombre_cliente ?? null,
+          telefono_cliente: servicio.telefono_cliente ?? null,
+          referencia_pago: servicio.referencia_pago ?? null,
+          identificacion: servicio.identificacion ?? null,
+          estado_sigma: servicio.estado_sigma ?? null,
+          fecha_creacion: servicio.fecha_creacion,
+          dias_antiguedad: servicio.dias_antiguedad,
+          tecnico_id: servicio.tecnico_id,
+          estado: servicio.estado,
+        }),
+      )
+      const { error } = await supabase.from('servicios').insert(filas)
+      if (error) throw new Error(error.message)
+    }
+
+    // 3. Activación atómica (una sola transacción en la base de datos).
+    const { data: borrados, error: rpcError } = await supabase.rpc('activar_linea_base', {
+      p_distrito: distrito,
+      p_lote: lote.id,
+    })
+    if (rpcError) {
+      throw new Error(
+        rpcError.code === 'PGRST202'
+          ? 'falta la función activar_linea_base en Supabase (ejecuta migration_linea_base_atomica.sql)'
+          : rpcError.message,
+      )
+    }
+    lotesReemplazados = borrados ?? 0
+  } catch (error) {
+    await descartarLoteProvisional(lote.id)
+    const detalle = error instanceof Error ? error.message : String(error)
+    throw new Error(
+      `No se pudo cargar el despacho de ${nombreDistrito}: ${detalle}. ` +
+        'La línea base vigente no se modificó.',
+    )
+  }
+
+  // 4. Ya activada la línea base: nutrir el catálogo maestro con los barrios de
+  //    este corte. Es acumulativo y tolerante a fallos (nunca lanza por la tabla).
   await sincronizarCatalogoBarrios(
     servicios.map((s) => ({ ciudad: s.ciudad, barrio: s.barrio })),
   )
+
+  return { omitido: false, insertados: servicios.length, lotesReemplazados }
 }
 
 // ---- Importación masiva de la matriz de asignación ----
@@ -606,71 +727,73 @@ export async function importarMatrizDesdeExcel(
 }
 
 /**
- * Re-aplica la matriz de asignación a los servicios activos del despacho y
- * actualiza Supabase. Asigna las órdenes que ahora tienen técnico y libera
- * (deja en null) las que perdieron su regla. Devuelve el desglose.
+ * Re-aplica la matriz de asignación a los servicios activos y actualiza
+ * Supabase. Asigna las órdenes que ahora tienen técnico y libera (deja en null)
+ * las que perdieron su regla. Devuelve el desglose.
+ *
+ * Con `distrito` se limita a la línea base de ese distrito; sin él recorre la
+ * línea base de cada distrito. El motor no necesita saber de distritos: las
+ * ciudades no se solapan, así que una regla de un distrito nunca cruza con un
+ * servicio de otro.
  */
-export async function reasignarServiciosActivos(): Promise<{
+export async function reasignarServiciosActivos(distrito?: DistritoId): Promise<{
   asignadas: number
   desasignadas: number
 }> {
-  // 1. Lote activo.
-  const { data: lote, error: loteError } = await supabase
-    .from('lotes_carga')
-    .select('id')
-    .eq('es_linea_base', true)
-    .maybeSingle()
+  // 1. Línea(s) base a reasignar.
+  let consultaLotes = supabase.from('lotes_carga').select('id').eq('es_linea_base', true)
+  if (distrito) consultaLotes = consultaLotes.eq('distrito', distrito)
+  const { data: lotes, error: loteError } = await consultaLotes
 
   if (loteError) throw new Error(`Error al obtener el despacho activo: ${loteError.message}`)
-  if (!lote) return { asignadas: 0, desasignadas: 0 }
+  if (!lotes || lotes.length === 0) return { asignadas: 0, desasignadas: 0 }
 
-  // 2. Servicios crudos del lote activo (paginado).
-  const { data: serviciosData, error: serviciosError } = await leerTodasLasFilas<ServicioRow>(
-    (desde, hasta) =>
-      supabase
-        .from('servicios')
-        .select('*')
-        .eq('lote_id', lote.id)
-        .order('id')
-        .range(desde, hasta),
-  )
-
-  if (serviciosError) {
-    throw new Error(`Error al obtener los servicios: ${serviciosError.message}`)
-  }
-  const servicios = serviciosData
-
-  // 3. Reglas activas de la matriz (paginado).
+  // 2. Reglas activas de la matriz (paginado), una sola vez para todos los lotes.
   const { data: reglasData, error: reglasError } = await leerTodasLasFilas<ReglaRow>(
     (desde, hasta) =>
       supabase.from('reglas_asignacion').select('*').order('id').range(desde, hasta),
   )
 
   if (reglasError) throw new Error(`Error al obtener las reglas: ${reglasError.message}`)
+  const reglas = reglasData.map(mapRegla)
 
-  // 4. Cruce en memoria (el motor preserva el orden entrada → salida).
-  const asignados = aplicarMatrizAsignacion(
-    servicios.map(mapServicio),
-    reglasData.map(mapRegla),
-  )
-
-  // 5. Recolectar las filas cuyo técnico cambió (asignación o liberación).
-  const filasActualizar: ServicioRow[] = []
   let asignadas = 0
   let desasignadas = 0
-  for (let i = 0; i < asignados.length; i++) {
-    const tecnicoId = asignados[i].tecnico_id
-    if (servicios[i].tecnico_id !== tecnicoId) {
-      filasActualizar.push({ ...servicios[i], tecnico_id: tecnicoId })
-      if (tecnicoId) asignadas++
-      else desasignadas++
-    }
-  }
+  for (const lote of lotes) {
+    // 3. Servicios crudos del lote (paginado).
+    const { data: servicios, error: serviciosError } = await leerTodasLasFilas<ServicioRow>(
+      (desde, hasta) =>
+        supabase
+          .from('servicios')
+          .select('*')
+          .eq('lote_id', lote.id)
+          .order('id')
+          .range(desde, hasta),
+    )
 
-  // 6. Persistir en chunks de 200 (upsert sobre la PK `id`).
-  for (const chunk of chunkArray(filasActualizar, TAMANO_LOTE_ACTUALIZACION)) {
-    const { error } = await supabase.from('servicios').upsert(chunk, { onConflict: 'id' })
-    if (error) throw new Error(`Error al reasignar servicios: ${error.message}`)
+    if (serviciosError) {
+      throw new Error(`Error al obtener los servicios: ${serviciosError.message}`)
+    }
+
+    // 4. Cruce en memoria (el motor preserva el orden entrada → salida).
+    const asignados = aplicarMatrizAsignacion(servicios.map(mapServicio), reglas)
+
+    // 5. Recolectar las filas cuyo técnico cambió (asignación o liberación).
+    const filasActualizar: ServicioRow[] = []
+    for (let i = 0; i < asignados.length; i++) {
+      const tecnicoId = asignados[i].tecnico_id
+      if (servicios[i].tecnico_id !== tecnicoId) {
+        filasActualizar.push({ ...servicios[i], tecnico_id: tecnicoId })
+        if (tecnicoId) asignadas++
+        else desasignadas++
+      }
+    }
+
+    // 6. Persistir en chunks de 200 (upsert sobre la PK `id`).
+    for (const chunk of chunkArray(filasActualizar, TAMANO_LOTE_ACTUALIZACION)) {
+      const { error } = await supabase.from('servicios').upsert(chunk, { onConflict: 'id' })
+      if (error) throw new Error(`Error al reasignar servicios: ${error.message}`)
+    }
   }
 
   return { asignadas, desasignadas }
@@ -887,7 +1010,9 @@ export async function asignarCuadrilla(
   )
 
   // 6. Re-aplicar la matriz al despacho activo y devolver el total insertado.
-  await reasignarServiciosActivos()
+  // Reasigna solo el distrito de la ciudad editada (si la ciudad no está en el
+  // registro, se reasignan todos los distritos por seguridad).
+  await reasignarServiciosActivos(distritoDeCiudad(ciudadNombre)?.id)
   return registros.length
 }
 
@@ -941,19 +1066,25 @@ export async function liberarReglasDePatrullas(confirmar: boolean): Promise<numb
  * multiusuario). `datos_resultado` es el objeto completo `ResultadoCierres`,
  * que Supabase serializa a JSONB.
  */
-export async function guardarAuditoriaCierres(payload: AuditoriaCierresInsert): Promise<void> {
-  const { error } = await supabase.from('auditorias_cierres').insert(payload)
+export async function guardarAuditoriaCierres(
+  distrito: DistritoId,
+  payload: Omit<AuditoriaCierresInsert, 'distrito'>,
+): Promise<void> {
+  const { error } = await supabase.from('auditorias_cierres').insert({ ...payload, distrito })
   if (error) throw new Error(`No se pudo guardar la auditoría: ${error.message}`)
 }
 
 /**
- * Devuelve la última auditoría guardada (ordenada por `created_at`), o `null`
- * si no hay registros o la tabla aún no existe (migración pendiente).
+ * Devuelve la última auditoría guardada DEL DISTRITO (ordenada por
+ * `created_at`), o `null` si no hay registros o la tabla aún no existe.
  */
-export async function getUltimaAuditoriaCierres(): Promise<AuditoriaCierresRow | null> {
+export async function getUltimaAuditoriaCierres(
+  distrito: DistritoId,
+): Promise<AuditoriaCierresRow | null> {
   const { data, error } = await supabase
     .from('auditorias_cierres')
     .select('*')
+    .eq('distrito', distrito)
     .order('created_at', { ascending: false })
     .limit(1)
     .maybeSingle()
@@ -1294,13 +1425,108 @@ function mapInstalacion(row: InstalacionRow): ServicioNuevo {
   }
 }
 
+/** Resultado de reemplazar un silo (instalaciones o cierres) de un distrito. */
+export interface ResultadoReemplazoSilo {
+  /** `true` si no se tocó nada (conjunto vacío): se conserva lo vigente. */
+  omitido: boolean
+  insertadas: number
+  /** Filas anteriores del distrito retiradas tras insertar las nuevas. */
+  retiradas: number
+}
+
+type TablaSilo = 'servicios_instalaciones' | 'servicios_cierres'
+
 /**
- * Carga las órdenes de instalación persistidas (para sobrevivir un F5).
+ * Ids de las filas de un silo que pertenecen al distrito. La pertenencia se
+ * decide en memoria con `esCiudadDeDistrito` (no con `.in('ciudad', …)`) para
+ * reconocer también filas antiguas guardadas con alias o prefijo de operación.
+ */
+async function idsDelSiloEnDistrito(tabla: TablaSilo, distrito: DistritoId): Promise<string[]> {
+  const resultado = await leerTodasLasFilas<{ id: string; ciudad: string }>((desde, hasta) =>
+    supabase.from(tabla).select('id, ciudad').order('id').range(desde, hasta),
+  )
+  if (resultado.error) {
+    throw new Error(`No se pudo leer ${tabla}: ${resultado.error.message}`)
+  }
+  return resultado.data.filter((f) => esCiudadDeDistrito(f.ciudad, distrito)).map((f) => f.id)
+}
+
+async function borrarIdsDelSilo(tabla: TablaSilo, ids: string[]): Promise<void> {
+  for (const chunk of chunkArray(ids, TAMANO_LOTE_BORRADO)) {
+    const { error } = await supabase.from(tabla).delete().in('id', chunk)
+    if (error) throw new Error(error.message)
+  }
+}
+
+/**
+ * Reemplazo de un silo CONFINADO AL DISTRITO, sin pérdida de datos:
+ *   0. Protecciones: vacío → no se toca nada; filas de otro distrito → error.
+ *   1. Lee los ids vigentes del distrito.
+ *   2. Inserta lo nuevo por bloques. Si falla, retira lo insertado y lo
+ *      vigente queda intacto.
+ *   3. Retira los ids anteriores del distrito.
+ * Una caída entre 2 y 3 deja duplicados temporales de ESE distrito (nunca un
+ * hueco); la siguiente carga los limpia. Los demás distritos no se tocan.
+ * La tabla no tiene restricciones únicas sobre `orden_id` (solo PK `id`), así
+ * que insertar antes de borrar no choca.
+ */
+async function reemplazarSiloDistrito<T extends { ciudad: string }>(
+  tabla: TablaSilo,
+  distrito: DistritoId,
+  items: T[],
+  aFila: (item: T) => InstalacionInsert | CierreInsert,
+  tamanoLote: number,
+  etiqueta: string,
+): Promise<ResultadoReemplazoSilo> {
+  if (items.length === 0) return { omitido: true, insertadas: 0, retiradas: 0 }
+  validarPertenenciaDistrito(items, distrito, etiqueta)
+
+  const anteriores = await idsDelSiloEnDistrito(tabla, distrito)
+
+  const nuevos: string[] = []
+  try {
+    for (const chunk of chunkArray(items.map(aFila), tamanoLote)) {
+      const { data, error } = await supabase.from(tabla).insert(chunk).select('id')
+      if (error) throw new Error(error.message)
+      for (const fila of data ?? []) nuevos.push(fila.id)
+    }
+  } catch (error) {
+    // Mejor esfuerzo: retirar lo recién insertado para no dejar mezcla.
+    try {
+      await borrarIdsDelSilo(tabla, nuevos)
+    } catch {
+      console.warn(`[${tabla}] No se pudieron retirar ${nuevos.length} filas parciales.`)
+    }
+    const detalle = error instanceof Error ? error.message : String(error)
+    throw new Error(
+      `No se pudo cargar ${etiqueta} de ${getDistrito(distrito).nombre}: ${detalle}. ` +
+        'Se conserva el conjunto anterior.',
+    )
+  }
+
+  try {
+    await borrarIdsDelSilo(tabla, anteriores)
+  } catch (error) {
+    const detalle = error instanceof Error ? error.message : String(error)
+    throw new Error(
+      `${etiqueta} de ${getDistrito(distrito).nombre} cargadas, pero no se pudieron retirar ` +
+        `las ${anteriores.length} anteriores (${detalle}); se limpiarán en la próxima carga.`,
+    )
+  }
+
+  return { omitido: false, insertadas: nuevos.length, retiradas: anteriores.length }
+}
+
+/**
+ * Carga las órdenes de instalación persistidas DEL DISTRITO (para sobrevivir
+ * un F5). La tabla no tiene columna de distrito: se deriva de la ciudad.
  *
  * Tolerante a fallos: si la migración aún no se ejecutó devuelve `[]` y avisa
  * por consola, igual que el resto de tablas opcionales del Hub.
  */
-export async function obtenerInstalacionesActivas(): Promise<ServicioNuevo[]> {
+export async function obtenerInstalacionesActivas(
+  distrito: DistritoId,
+): Promise<ServicioNuevo[]> {
   const resultado = await leerTodasLasFilas<InstalacionRow>((desde, hasta) =>
     supabase.from('servicios_instalaciones').select('*').order('orden_id').range(desde, hasta),
   )
@@ -1313,58 +1539,39 @@ export async function obtenerInstalacionesActivas(): Promise<ServicioNuevo[]> {
     return []
   }
 
-  return resultado.data.map(mapInstalacion)
+  return resultado.data
+    .filter((fila) => esCiudadDeDistrito(fila.ciudad, distrito))
+    .map(mapInstalacion)
 }
 
 /**
- * Reemplazo cíclico del conjunto de instalaciones (mismo patrón que
- * `reemplazarServiciosActivos`): borra todo lo anterior e inserta el reporte
- * nuevo en lotes.
- *
- * Es destructivo por diseño: el tablero siempre refleja el ÚLTIMO reporte
- * cargado, sin historial.
+ * Reemplazo cíclico del conjunto de instalaciones DEL DISTRITO: el tablero
+ * refleja el último reporte cargado para ese distrito, sin historial, y nunca
+ * toca las instalaciones de otro distrito. Ver `reemplazarSiloDistrito`.
  */
 export async function reemplazarInstalacionesActivas(
+  distrito: DistritoId,
   instalaciones: ServicioNuevo[],
-): Promise<number> {
-  // 0. Blindaje: un lote vacío (archivo vacío, corrupto o con formato
-  //    inesperado) NUNCA vacía la tabla; se conserva el conjunto vigente.
-  if (instalaciones.length === 0) return 0
-
-  // 1. Borrar el conjunto anterior. `.neq` sobre la PK cubre "todas las filas"
-  //    porque PostgREST rechaza un DELETE sin filtro.
-  const { error: delError } = await supabase
-    .from('servicios_instalaciones')
-    .delete()
-    .neq('id', '00000000-0000-0000-0000-000000000000')
-
-  if (delError) {
-    throw new Error(`Error al limpiar las instalaciones anteriores: ${delError.message}`)
-  }
-
-  if (instalaciones.length === 0) return 0
-
+): Promise<ResultadoReemplazoSilo> {
   // Se construyen explícitamente solo las columnas de la tabla: `fecha_cierre`
   // y `tecnico_sigma` son informativos del reporte y no se persisten aquí.
-  const filas: InstalacionInsert[] = instalaciones.map((servicio) => ({
-    orden_id: servicio.numero_orden,
-    ciudad: servicio.ciudad,
-    barrio: servicio.barrio || null,
-    direccion: servicio.direccion ?? null,
-    cliente_nombre: servicio.nombre_cliente ?? null,
-    telefono: servicio.telefono_cliente ?? null,
-    tipo_servicio: servicio.tipo_servicio || null,
-    dias_abierta: servicio.dias_antiguedad,
-  }))
-
-  let insertadas = 0
-  for (const chunk of chunkArray(filas, TAMANO_LOTE_INSTALACIONES)) {
-    const { error } = await supabase.from('servicios_instalaciones').insert(chunk)
-    if (error) throw new Error(`Error al insertar instalaciones: ${error.message}`)
-    insertadas += chunk.length
-  }
-
-  return insertadas
+  return reemplazarSiloDistrito(
+    'servicios_instalaciones',
+    distrito,
+    instalaciones,
+    (servicio): InstalacionInsert => ({
+      orden_id: servicio.numero_orden,
+      ciudad: servicio.ciudad,
+      barrio: servicio.barrio || null,
+      direccion: servicio.direccion ?? null,
+      cliente_nombre: servicio.nombre_cliente ?? null,
+      telefono: servicio.telefono_cliente ?? null,
+      tipo_servicio: servicio.tipo_servicio || null,
+      dias_abierta: servicio.dias_antiguedad,
+    }),
+    TAMANO_LOTE_INSTALACIONES,
+    'las instalaciones',
+  )
 }
 
 // ---- Cierres técnicos (ventana deslizante de 7 días) ----
@@ -1397,7 +1604,7 @@ function mapCierre(row: CierreRow): CierreTecnico {
  * Tolerante a fallos: si la migración aún no se ejecutó devuelve `[]` y avisa
  * por consola, igual que el resto de tablas opcionales del Hub.
  */
-export async function obtenerCierresRecientes(): Promise<CierreTecnico[]> {
+export async function obtenerCierresRecientes(distrito: DistritoId): Promise<CierreTecnico[]> {
   const resultado = await leerTodasLasFilas<CierreRow>((desde, hasta) =>
     supabase
       .from('servicios_cierres')
@@ -1411,48 +1618,39 @@ export async function obtenerCierresRecientes(): Promise<CierreTecnico[]> {
     return []
   }
 
-  return resultado.data.map(mapCierre)
+  return resultado.data
+    .filter((fila) => esCiudadDeDistrito(fila.ciudad, distrito))
+    .map(mapCierre)
 }
 
 /**
- * Reemplazo total del paquete de cierres (mismo patrón que las instalaciones):
- * borra el lote anterior e inserta el nuevo en lotes de 100.
+ * Reemplazo del paquete de cierres DEL DISTRITO (ventana de 7 días). Nunca
+ * toca los cierres de otro distrito. Ver `reemplazarSiloDistrito`.
  *
  * El recorte a 7 días ocurre en el parser; aquí se persiste tal cual para que
  * la pantalla y la base reflejen exactamente la misma ventana.
  */
-export async function reemplazarCierresRecientes(cierres: CierreTecnico[]): Promise<number> {
-  // Blindaje: un lote vacío NUNCA vacía la ventana de 7 días vigente.
-  if (cierres.length === 0) return 0
-
-  const { error: delError } = await supabase
-    .from('servicios_cierres')
-    .delete()
-    .neq('id', '00000000-0000-0000-0000-000000000000')
-
-  if (delError) throw new Error(`Error al limpiar los cierres anteriores: ${delError.message}`)
-
-  if (cierres.length === 0) return 0
-
-  const filas: CierreInsert[] = cierres.map((cierre) => ({
-    orden_id: cierre.numero_orden,
-    ciudad: cierre.ciudad,
-    barrio: cierre.barrio || null,
-    direccion: cierre.direccion ?? null,
-    cliente_nombre: cierre.nombre_cliente ?? null,
-    telefono: cierre.telefono_cliente ?? null,
-    tipo_servicio: cierre.tipo_servicio || null,
-    dias_abierta: cierre.dias_antiguedad,
-    fecha_cierre: cierre.fecha_cierre.slice(0, 10),
-    tecnico_cierre: cierre.tecnico_cierre ?? null,
-  }))
-
-  let insertadas = 0
-  for (const chunk of chunkArray(filas, TAMANO_LOTE_CIERRES)) {
-    const { error } = await supabase.from('servicios_cierres').insert(chunk)
-    if (error) throw new Error(`Error al insertar cierres: ${error.message}`)
-    insertadas += chunk.length
-  }
-
-  return insertadas
+export async function reemplazarCierresRecientes(
+  distrito: DistritoId,
+  cierres: CierreTecnico[],
+): Promise<ResultadoReemplazoSilo> {
+  return reemplazarSiloDistrito(
+    'servicios_cierres',
+    distrito,
+    cierres,
+    (cierre): CierreInsert => ({
+      orden_id: cierre.numero_orden,
+      ciudad: cierre.ciudad,
+      barrio: cierre.barrio || null,
+      direccion: cierre.direccion ?? null,
+      cliente_nombre: cierre.nombre_cliente ?? null,
+      telefono: cierre.telefono_cliente ?? null,
+      tipo_servicio: cierre.tipo_servicio || null,
+      dias_abierta: cierre.dias_antiguedad,
+      fecha_cierre: cierre.fecha_cierre.slice(0, 10),
+      tecnico_cierre: cierre.tecnico_cierre ?? null,
+    }),
+    TAMANO_LOTE_CIERRES,
+    'los cierres',
+  )
 }
