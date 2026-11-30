@@ -14,6 +14,7 @@ import { limpiarTexto } from '../../lib/normalizer'
 import { cn } from '../../lib/utils'
 import { Modal } from '../Modal'
 import { crearTecnico, importarMatrizDesdeExcel } from '../../services/supabaseService'
+import { useDistrito } from '../../hooks/useDistrito'
 import type { ReglaConTecnico, Tecnico } from '../../types'
 import type { ToastVariant } from '../ToastContainer'
 
@@ -91,6 +92,8 @@ export function DirectorioTecnicos({
   onCreado,
   onCambio,
 }: DirectorioTecnicosProps) {
+  // Las fichas y la matriz se crean en el distrito activo.
+  const { distritoId } = useDistrito()
   const [busqueda, setBusqueda] = useState('')
   const [filtro, setFiltro] = useState<FiltroRapido>('todos')
 
@@ -236,7 +239,7 @@ export function DirectorioTecnicos({
 
     let nuevo: Tecnico
     try {
-      nuevo = await crearTecnico({
+      nuevo = await crearTecnico(distritoId, {
         nombre,
         telefono: formTelefono.trim() || undefined,
         documento: formDocumento.trim() || undefined,
@@ -267,10 +270,29 @@ export function DirectorioTecnicos({
         notificar('No se encontraron filas válidas en la matriz.', 'error')
         return
       }
-      const resultado = await importarMatrizDesdeExcel(filas)
+      const resultado = await importarMatrizDesdeExcel(distritoId, filas)
+      if (!resultado.ok) {
+        // Todo o nada: no se escribió nada. Se listan las primeras filas rechazadas.
+        const muestra = resultado.rechazadas
+          .slice(0, 5)
+          .map((r) => `Fila ${r.fila} (${r.ciudad || 'sin ciudad'} · ${r.barrio || 'sin barrio'}): ${r.motivo}`)
+          .join('\n')
+        const resto = resultado.rechazadas.length > 5 ? `\n… y ${resultado.rechazadas.length - 5} más.` : ''
+        notificar(
+          `Matriz rechazada: ${resultado.rechazadas.length} filas con problemas. No se importó nada.\n${muestra}${resto}`,
+          'error',
+        )
+        return
+      }
       await onCambio?.()
+      const extras = [
+        resultado.yaExistentes > 0 ? `${resultado.yaExistentes} ya existían` : '',
+        resultado.duplicadasEnArchivo > 0 ? `${resultado.duplicadasEnArchivo} repetidas en el archivo` : '',
+        resultado.sinTecnico > 0 ? `${resultado.sinTecnico} sin técnico` : '',
+      ].filter(Boolean)
       notificar(
-        `${resultado.tecnicosCreados} técnicos y ${resultado.reglasCreadas} reglas importadas con éxito.`,
+        `${resultado.tecnicosCreados} técnicos y ${resultado.reglasCreadas} reglas importadas con éxito.` +
+          (extras.length > 0 ? ` (${extras.join(' · ')})` : ''),
         'success',
       )
     } catch (e) {

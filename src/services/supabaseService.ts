@@ -1,9 +1,9 @@
 import { supabase } from '../lib/supabase'
 import { aplicarMatrizAsignacion, calcularPrioridad } from './assignmentEngine'
 import { limpiarBarrio, limpiarPrefijoNodo, limpiarTexto } from '../lib/normalizer'
-import { ciudadCanonica } from '../lib/zonasPermitidas'
 import {
   canonicaEnDistrito,
+  canonicaGlobal,
   distritoDeCiudad,
   esCiudadDeDistrito,
   esDistritoId,
@@ -210,11 +210,69 @@ export interface NuevoTecnicoInput {
   patrulla_id?: string | null
 }
 
-/** Crea un técnico nuevo (activo) y devuelve el registro persistido. */
-export async function crearTecnico(input: NuevoTecnicoInput): Promise<Tecnico> {
+/** Distrito de un técnico leído de la base (valor desconocido → por defecto). */
+async function leerDistritoDeTecnico(tecnicoId: string): Promise<DistritoId> {
+  const { data, error } = await supabase
+    .from('tecnicos')
+    .select('id, distrito')
+    .eq('id', tecnicoId)
+    .maybeSingle()
+  if (error) throw new Error(`Error al leer el distrito del técnico: ${error.message}`)
+  if (!data) throw new Error('El técnico no existe o fue eliminado. No se modificó nada.')
+  return esDistritoId(data.distrito) ? data.distrito : DISTRITO_TECNICO_POR_DEFECTO
+}
+
+/**
+ * Protección de capa de servicio: una patrulla solo puede supervisar
+ * operadores de su mismo distrito. Lee la patrulla ANTES de escribir.
+ */
+async function validarPatrullaDelDistrito(patrullaId: string, distrito: DistritoId): Promise<void> {
+  const distritoPatrulla = await leerDistritoDeTecnico(patrullaId)
+  if (distritoPatrulla !== distrito) {
+    throw new Error(
+      `La patrulla pertenece a ${getDistrito(distritoPatrulla).nombre} y el técnico a ` +
+        `${getDistrito(distrito).nombre}: una patrulla solo supervisa operadores de su ` +
+        'distrito. No se modificó nada.',
+    )
+  }
+}
+
+/**
+ * Resuelve la ciudad a su nombre canónico y verifica que pertenezca al
+ * distrito. Lanza (sin escribir nada) si la ciudad no está registrada o es de
+ * otro distrito: "Toro" → "Toro Valle"; "Pereira" con distrito cali_sur → error.
+ */
+function ciudadCanonicaDelDistrito(ciudad: string, distrito: DistritoId): string {
+  const canonica = canonicaGlobal(ciudad)
+  const texto = ciudad.trim() || '(vacía)'
+  if (!canonica) {
+    throw new Error(`La ciudad "${texto}" no está registrada en ningún distrito. No se modificó nada.`)
+  }
+  const propio = distritoDeCiudad(canonica)
+  if (!propio || propio.id !== distrito) {
+    throw new Error(
+      `La ciudad "${canonica}" pertenece a ${propio?.nombre ?? 'otro distrito'}, no a ` +
+        `${getDistrito(distrito).nombre}. No se modificó nada.`,
+    )
+  }
+  return canonica
+}
+
+/**
+ * Crea un técnico nuevo (activo) en el distrito indicado y devuelve el
+ * registro persistido. El distrito se escribe explícitamente (no se confía en
+ * el DEFAULT de la columna).
+ */
+export async function crearTecnico(
+  distrito: DistritoId,
+  input: NuevoTecnicoInput,
+): Promise<Tecnico> {
+  if (input.patrulla_id) await validarPatrullaDelDistrito(input.patrulla_id, distrito)
+
   const fila: Database['public']['Tables']['tecnicos']['Insert'] = {
     nombre: input.nombre.trim(),
     activo: true,
+    distrito,
   }
   const telefono = input.telefono?.trim()
   const documento = input.documento?.trim()
@@ -270,6 +328,12 @@ export async function actualizarTecnico(
 
   if (Object.keys(fila).length === 0) {
     throw new Error('No se recibieron campos para actualizar el técnico.')
+  }
+
+  // Patrulla de otro distrito: se rechaza antes de escribir.
+  if (cambios.patrulla_id) {
+    const distritoTecnico = await leerDistritoDeTecnico(tecnicoId)
+    await validarPatrullaDelDistrito(cambios.patrulla_id, distritoTecnico)
   }
 
   const { data, error } = await supabase
@@ -427,11 +491,16 @@ export async function getServiciosActivos(distrito: DistritoId): Promise<Servici
  * desaparecía de la pantalla y quedaba inaccesible. El catálogo es acumulativo
  * y NUNCA se borra: una vez visto, el barrio siempre se puede reasignar.
  *
- * Tolerante a fallos: si la migración aún no se ejecutó, no rompe la ingesta
- * (devuelve 0 y registra el aviso). Todo se normaliza con `limpiarTexto` y
- * `limpiarBarrio` (Invariante #1) para no acumular variantes del mismo barrio.
+ * La ciudad se persiste en su forma canónica (`canonicaGlobal`). Si ALGÚN par
+ * trae una ciudad no registrada o de otro distrito, no se escribe nada.
+ *
+ * Tolerante a fallos: corre después de cambios ya confirmados (línea base,
+ * cuadrilla), así que nunca lanza: si rechaza el conjunto o la tabla no existe
+ * (migración pendiente) devuelve 0 y registra el aviso. Todo se normaliza con
+ * `limpiarTexto` y `limpiarBarrio` (Invariante #1).
  */
 export async function sincronizarCatalogoBarrios(
+  distrito: DistritoId,
   pares: Array<{ ciudad: string; barrio: string | null }>,
 ): Promise<number> {
   // Clave (ciudad canónica, barrio canónico) → texto legible a persistir.
@@ -440,8 +509,16 @@ export async function sincronizarCatalogoBarrios(
   for (const { ciudad, barrio } of pares) {
     const nombreBarrio = barrio?.trim() ?? ''
     if (!nombreBarrio) continue
-    const canonica = ciudadCanonica(ciudad) || ciudad.trim()
-    if (!canonica) continue
+    let canonica: string
+    try {
+      canonica = ciudadCanonicaDelDistrito(ciudad, distrito)
+    } catch (error) {
+      console.warn(
+        '[sincronizarCatalogoBarrios] Conjunto rechazado, no se escribió nada:',
+        error instanceof Error ? error.message : String(error),
+      )
+      return 0
+    }
     const ck = limpiarTexto(canonica)
     const bk = limpiarBarrio(nombreBarrio)
     if (!ck || !bk) continue
@@ -647,6 +724,7 @@ export async function reemplazarServiciosActivos(
   // 4. Ya activada la línea base: nutrir el catálogo maestro con los barrios de
   //    este corte. Es acumulativo y tolerante a fallos (nunca lanza por la tabla).
   await sincronizarCatalogoBarrios(
+    distrito,
     servicios.map((s) => ({ ciudad: s.ciudad, barrio: s.barrio })),
   )
 
@@ -665,100 +743,216 @@ function esTecnicoValido(nombre: string): boolean {
   return true
 }
 
+/** Técnicos del distrito indexados por nombre exacto (recortado) → id. */
+async function tecnicosDelDistritoPorNombre(distrito: DistritoId): Promise<Map<string, string>> {
+  const { data, error } = await leerTodasLasFilas<{ id: string; nombre: string }>((desde, hasta) =>
+    supabase
+      .from('tecnicos')
+      .select('id, nombre')
+      .eq('distrito', distrito)
+      .order('id')
+      .range(desde, hasta),
+  )
+  if (error) throw new Error(`Error al consultar técnicos: ${error.message}`)
+  return new Map(data.map((t) => [t.nombre.trim(), t.id]))
+}
+
 /**
- * Garantiza que existan técnicos con los nombres dados (inserta los que falten).
- * Devuelve cuántos se crearon y un mapa nombre → id.
+ * Garantiza que existan en el distrito técnicos con los nombres dados (inserta
+ * los que falten, con ese distrito). La coincidencia por nombre es SOLO dentro
+ * del distrito: un homónimo de otro distrito no se reutiliza, se crea una
+ * ficha nueva. Devuelve cuántos se crearon y un mapa nombre → id.
  *
- * Los técnicos importados desde la matriz se insertan solo con `nombre` y
- * `activo`; las columnas `rol`, `placa` y `patrulla_id` quedan en NULL y se
+ * Los técnicos importados desde la matriz se insertan solo con `nombre`,
+ * `activo` y `distrito`; `rol`, `placa` y `patrulla_id` quedan en NULL y se
  * clasifican después desde Gestión Territorial.
  */
 async function asegurarTecnicos(
+  distrito: DistritoId,
   nombres: string[],
 ): Promise<{ creados: number; porNombre: Map<string, string> }> {
-  const porNombre = new Map<string, string>()
-
-  const { data: existentes, error } = await supabase.from('tecnicos').select('id, nombre')
-  if (error) throw new Error(`Error al consultar técnicos: ${error.message}`)
-
-  for (const tecnico of existentes ?? []) {
-    porNombre.set(tecnico.nombre, tecnico.id)
-  }
-
-  const faltantes = nombres.filter((nombre) => !porNombre.has(nombre))
+  const porNombre = await tecnicosDelDistritoPorNombre(distrito)
+  const faltantes = [...new Set(nombres.map((n) => n.trim()))].filter((n) => !porNombre.has(n))
 
   if (faltantes.length > 0) {
     const { data: insertados, error: insertError } = await supabase
       .from('tecnicos')
-      .insert(faltantes.map((nombre) => ({ nombre, activo: true })))
+      .insert(faltantes.map((nombre) => ({ nombre, activo: true, distrito })))
       .select('id, nombre')
 
     if (insertError) throw new Error(`Error al insertar técnicos: ${insertError.message}`)
 
     for (const tecnico of insertados ?? []) {
-      porNombre.set(tecnico.nombre, tecnico.id)
+      porNombre.set(tecnico.nombre.trim(), tecnico.id)
     }
   }
 
   return { creados: faltantes.length, porNombre }
 }
 
+/** Fila de la matriz rechazada en la validación previa (no se escribió nada). */
+export interface FilaMatrizRechazada {
+  /** Posición 1-based dentro de las filas recibidas. */
+  fila: number
+  ciudad: string
+  barrio: string
+  tecnico: string
+  motivo: string
+}
+
+/** Resultado de importar la matriz: todo o nada. */
+export type ResultadoImportacionMatriz =
+  | {
+      ok: true
+      tecnicosCreados: number
+      reglasCreadas: number
+      /** Filas idénticas a una regla vigente del mismo técnico (no se reinsertan). */
+      yaExistentes: number
+      /** Filas repetidas dentro del propio archivo (mismo técnico y clave). */
+      duplicadasEnArchivo: number
+      /** Filas sin técnico real ("sin asignar", "pendiente", vacío): no generan regla. */
+      sinTecnico: number
+    }
+  | { ok: false; rechazadas: FilaMatrizRechazada[] }
+
 /**
- * Importa masivamente la matriz de asignación desde filas ya parseadas.
- * Crea los técnicos que falten y las reglas correspondientes (en lotes de 500).
+ * Clave de titularidad de una regla: `${limpiarTexto(canónica)}|${limpiarBarrio(barrio)}`
+ * para la cobertura general; las reglas por servicio (P1) añaden el tipo.
+ */
+function claveTitularidad(canonica: string, barrio: string | null | undefined, tipo: string | null | undefined): string {
+  const base = `${limpiarTexto(canonica)}|${limpiarBarrio(barrio)}`
+  return tipo ? `${base}|${limpiarTexto(tipo)}` : base
+}
+
+/**
+ * Importa masivamente la matriz de asignación del distrito. TODO O NADA:
+ *   1. Valida TODAS las filas antes de escribir: ciudad registrada y del
+ *      distrito, sin choque con el titular vigente del barrio (clave canónica)
+ *      ni con otra fila del archivo.
+ *   2. Si hay alguna fila rechazada, no escribe NADA (ni técnicos ni reglas) y
+ *      devuelve la lista.
+ *   3. Si todo es válido: crea los técnicos que falten en el distrito e inserta
+ *      las reglas nuevas con la ciudad canónica ("Toro" → "Toro Valle").
+ * Nada se ignora en silencio: las filas ya existentes y las repetidas se cuentan.
  */
 export async function importarMatrizDesdeExcel(
+  distrito: DistritoId,
   filas: FilaMatrizImport[],
-): Promise<{ tecnicosCreados: number; reglasCreadas: number }> {
-  // 1. Técnicos únicos válidos
-  const nombresTecnicos = new Set<string>()
-  for (const fila of filas) {
+): Promise<ResultadoImportacionMatriz> {
+  const [porNombre, reglasVigentes] = await Promise.all([
+    tecnicosDelDistritoPorNombre(distrito),
+    leerTodasLasFilas<ReglaRow>((desde, hasta) =>
+      supabase.from('reglas_asignacion').select('*').order('id').range(desde, hasta),
+    ),
+  ])
+  if (reglasVigentes.error) {
+    throw new Error(`Error al leer las reglas vigentes: ${reglasVigentes.error.message}`)
+  }
+
+  // Titular vigente por clave canónica (solo reglas cuya ciudad es del distrito).
+  const titularVigente = new Map<string, string>()
+  for (const r of reglasVigentes.data) {
+    const canonica = canonicaEnDistrito(r.ciudad, distrito)
+    if (!canonica) continue
+    const clave = claveTitularidad(canonica, r.barrio, r.tipo_servicio)
+    if (!titularVigente.has(clave)) titularVigente.set(clave, r.tecnico_id)
+  }
+
+  const rechazadas: FilaMatrizRechazada[] = []
+  const titularEnArchivo = new Map<string, { nombre: string; fila: number }>()
+  const reglasPorNombre: Array<{ nombre: string; regla: Omit<NuevaRegla, 'tecnico_id'> }> = []
+  let yaExistentes = 0
+  let duplicadasEnArchivo = 0
+  let sinTecnico = 0
+
+  filas.forEach((fila, indice) => {
+    const numero = indice + 1
     const nombre = (fila.tecnico ?? '').trim()
-    if (esTecnicoValido(nombre)) nombresTecnicos.add(nombre)
-  }
+    const ciudadCruda = (fila.sucursal ?? '').trim()
+    const barrio = (fila.barrio ?? '').trim()
+    const tipo = (fila.tipo_servicio ?? '').trim()
+    const rechazar = (motivo: string) =>
+      rechazadas.push({ fila: numero, ciudad: ciudadCruda, barrio, tecnico: nombre, motivo })
 
-  // 2. Asegurar técnicos existentes (inserta los faltantes)
-  const { creados: tecnicosCreados, porNombre } = await asegurarTecnicos([...nombresTecnicos])
+    if (!esTecnicoValido(nombre)) {
+      // Barrio sin técnico real: no es un error del archivo, pero se cuenta.
+      sinTecnico++
+      return
+    }
 
-  // 3. Construir reglas
-  const reglas: NuevaRegla[] = []
-  for (const fila of filas) {
-    const nombreTecnico = (fila.tecnico ?? '').trim()
-    if (!esTecnicoValido(nombreTecnico)) continue
+    let canonica: string
+    try {
+      canonica = ciudadCanonicaDelDistrito(ciudadCruda, distrito)
+    } catch (error) {
+      rechazar(error instanceof Error ? error.message.replace(/ No se modificó nada\.$/, '') : String(error))
+      return
+    }
 
-    // Regla geográfica: sin sucursal/ciudad se descarta la fila (no hay reglas huérfanas).
-    const ciudad = (fila.sucursal ?? '').trim()
-    if (!ciudad) continue
+    const clave = claveTitularidad(canonica, barrio, tipo)
 
-    const tecnicoId = porNombre.get(nombreTecnico)
-    if (!tecnicoId) continue // no debería ocurrir tras asegurar
+    // Choque dentro del propio archivo.
+    const previa = titularEnArchivo.get(clave)
+    if (previa) {
+      if (previa.nombre === nombre) {
+        duplicadasEnArchivo++
+      } else {
+        rechazar(`El barrio ya está asignado a otro técnico en la fila ${previa.fila} del archivo.`)
+      }
+      return
+    }
 
-    // Barrio se guarda con su texto original (la normalización ocurre al cruzar).
-    const barrio = (fila.barrio ?? '').trim() || undefined
-    const tipoServicio = (fila.tipo_servicio ?? '').trim() || undefined
-    const prioridad = calcularPrioridad(ciudad, barrio, tipoServicio)
+    // Choque con el titular vigente en la base.
+    const titular = titularVigente.get(clave)
+    if (titular) {
+      if (titular === porNombre.get(nombre)) {
+        yaExistentes++
+        titularEnArchivo.set(clave, { nombre, fila: numero })
+        return
+      }
+      rechazar('El barrio ya tiene otro titular vigente. Libéralo o traspásalo desde Gestión Territorial.')
+      return
+    }
 
-    reglas.push({
-      tecnico_id: tecnicoId,
-      ciudad,
-      barrio,
-      tipo_servicio: tipoServicio,
-      prioridad,
+    titularEnArchivo.set(clave, { nombre, fila: numero })
+    reglasPorNombre.push({
+      nombre,
+      regla: {
+        ciudad: canonica,
+        barrio: barrio || undefined,
+        tipo_servicio: tipo || undefined,
+        prioridad: calcularPrioridad(canonica, barrio || undefined, tipo || undefined),
+      },
     })
-  }
+  })
 
-  // 4. Insertar reglas en lotes de 500 (ignora las que ya existen: idempotente).
-  let reglasInsertadas = 0
+  // Todo o nada: con cualquier rechazo no se escribe nada.
+  if (rechazadas.length > 0) return { ok: false, rechazadas }
+
+  const nombresNecesarios = [...new Set(reglasPorNombre.map((r) => r.nombre))]
+  const { creados: tecnicosCreados, porNombre: ids } = await asegurarTecnicos(
+    distrito,
+    nombresNecesarios,
+  )
+
+  const reglas: NuevaRegla[] = reglasPorNombre.map(({ nombre, regla }) => {
+    const tecnicoId = ids.get(nombre)
+    if (!tecnicoId) throw new Error(`No se obtuvo el id del técnico de la fila importada.`)
+    return { ...regla, tecnico_id: tecnicoId }
+  })
+
+  let reglasCreadas = 0
   for (const chunk of chunkArray(reglas, TAMANO_LOTE_INSERCION)) {
-    const { data, error } = await supabase
-      .from('reglas_asignacion')
-      .upsert(chunk, { ignoreDuplicates: true })
-      .select('id')
-    if (error) throw new Error(`Error al insertar reglas: ${error.message}`)
-    reglasInsertadas += data?.length ?? 0
+    const { data, error } = await supabase.from('reglas_asignacion').insert(chunk).select('id')
+    if (error) {
+      throw new Error(
+        `Error al insertar reglas: ${error.message}. Se guardaron ${reglasCreadas} de ${reglas.length}; ` +
+          'vuelve a importar el mismo archivo para completar (las ya guardadas se cuentan como existentes).',
+      )
+    }
+    reglasCreadas += data?.length ?? 0
   }
 
-  return { tecnicosCreados, reglasCreadas: reglasInsertadas }
+  return { ok: true, tecnicosCreados, reglasCreadas, yaExistentes, duplicadasEnArchivo, sinTecnico }
 }
 
 /**
@@ -870,11 +1064,20 @@ export async function getCiudadesActivas(
   return mapa
 }
 
-/** Reemplaza la lista de ciudades activas de un técnico. */
+/**
+ * Reemplaza la lista de ciudades activas de un técnico. Todas las ciudades se
+ * validan (registradas y del distrito del técnico) y se canonizan ANTES de
+ * borrar nada: con una sola ciudad inválida no se modifica la lista vigente.
+ */
 export async function guardarCiudadesActivasTecnico(
   tecnicoId: string,
-  ciudades: string[],
+  ciudadesEntrada: string[],
 ): Promise<void> {
+  const distrito = await leerDistritoDeTecnico(tecnicoId)
+  const ciudades = [
+    ...new Set(ciudadesEntrada.map((c) => ciudadCanonicaDelDistrito(c, distrito))),
+  ]
+
   const { error: delError } = await supabase
     .from('tecnicos_ciudades')
     .delete()
@@ -912,8 +1115,14 @@ export async function asignarCuadrilla(
 ): Promise<number> {
   // Se persiste la forma canónica ("Toro Valle" y no "Toro"): la base guarda
   // texto crudo y el índice único compara cadenas, así que unificar aquí es lo
-  // que evita filas duplicadas para la misma sucursal.
-  const ciudadNombre = ciudadCanonica(ciudad).trim() || ciudad.trim()
+  // que evita filas duplicadas para la misma sucursal. Ciudad no registrada o
+  // de otro distrito que el del técnico → error ANTES de cualquier escritura.
+  const distrito = await leerDistritoDeTecnico(tecnicoId)
+  const ciudadNombre = ciudadCanonicaDelDistrito(ciudad, distrito)
+  // Una fila pertenece a esta sucursal solo si su ciudad resuelve a la misma
+  // canónica DENTRO del distrito: los DELETE nunca alcanzan otro distrito.
+  const esDeEstaSucursal = (ciudadFila: string) =>
+    canonicaEnDistrito(ciudadFila, distrito) === ciudadNombre
   // Deduplicación estricta en memoria antes de tocar la base de datos.
   const barriosUnicos = Array.from(
     new Set(config.barrios.map((b) => b.trim()).filter((b) => b !== '')),
@@ -926,7 +1135,6 @@ export async function asignarCuadrilla(
   //    misma sucursal canónica. `ilike('ciudad', ...)` solo cubría el texto
   //    literal, dejando vivas variantes como "Toro" cuando se guardaba
   //    "Toro Valle" (misma sucursal, otro string).
-  const ciudadKey = limpiarTexto(ciudadNombre)
   const { data: reglasPropias, error: readPropiasError } = await supabase
     .from('reglas_asignacion')
     .select('id, ciudad')
@@ -937,7 +1145,7 @@ export async function asignarCuadrilla(
   }
 
   const idsPropias = (reglasPropias ?? [])
-    .filter((r) => limpiarTexto(ciudadCanonica(r.ciudad) || r.ciudad) === ciudadKey)
+    .filter((r) => esDeEstaSucursal(r.ciudad))
     .map((r) => r.id)
 
   if (idsPropias.length > 0) {
@@ -982,7 +1190,7 @@ export async function asignarCuadrilla(
         (r) =>
           r.tecnico_id !== tecnicoId &&
           !r.tipo_servicio &&
-          limpiarTexto(ciudadCanonica(r.ciudad) || r.ciudad) === ciudadKey &&
+          esDeEstaSucursal(r.ciudad) &&
           barriosLimpios.has(limpiarBarrio(r.barrio)),
       )
       .map((r) => r.id)
@@ -1009,7 +1217,7 @@ export async function asignarCuadrilla(
   if (config.modalidad === 'flotante') {
     for (const barrio of barriosUnicos) {
       for (const servicio of serviciosUnicos) {
-        const keyCheck = `${barrio.trim().toLowerCase()}|${servicio.trim().toLowerCase()}`
+        const keyCheck = claveTitularidad(ciudadNombre, barrio, servicio)
         if (clavesVistas.has(keyCheck)) continue
         clavesVistas.add(keyCheck)
         registros.push({
@@ -1023,7 +1231,7 @@ export async function asignarCuadrilla(
     }
   } else {
     for (const barrio of barriosUnicos) {
-      const keyCheck = `${barrio.trim().toLowerCase()}|`
+      const keyCheck = claveTitularidad(ciudadNombre, barrio, null)
       if (clavesVistas.has(keyCheck)) continue
       clavesVistas.add(keyCheck)
       registros.push({
@@ -1049,13 +1257,12 @@ export async function asignarCuadrilla(
   // 5. Nutrir el catálogo maestro con los barrios recién configurados: quien los
   //    asigne hoy debe poder recuperarlos mañana aunque se desasignen.
   await sincronizarCatalogoBarrios(
+    distrito,
     registros.map((r) => ({ ciudad: r.ciudad, barrio: r.barrio })),
   )
 
-  // 6. Re-aplicar la matriz al despacho activo y devolver el total insertado.
-  // Reasigna solo el distrito de la ciudad editada (si la ciudad no está en el
-  // registro, se reasignan todos los distritos por seguridad).
-  await reasignarServiciosActivos(distritoDeCiudad(ciudadNombre)?.id)
+  // 6. Re-aplicar la matriz al despacho activo del distrito y devolver el total.
+  await reasignarServiciosActivos(distrito)
   return registros.length
 }
 

@@ -52,7 +52,7 @@ export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
             )}
           >
             <Icon className={cn('mt-0.5 size-5 shrink-0', ICON_STYLES[toast.variant])} />
-            <p className="flex-1 text-sm leading-snug">{toast.mensaje}</p>
+            <p className="flex-1 text-sm leading-snug whitespace-pre-line">{toast.mensaje}</p>
             <button
               type="button"
               onClick={() => onDismiss(toast.id)}
