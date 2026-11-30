@@ -2,7 +2,11 @@ import { differenceInCalendarDays } from 'date-fns'
 import * as XLSX from 'xlsx'
 import type { CierreTecnico, FilaMatrizImport, ServicioNuevo } from '../types'
 import { limpiarTexto } from '../lib/normalizer'
-import { ciudadCanonica, esSucursalAutorizada } from '../lib/zonasPermitidas'
+import { canonicaEnDistrito, esCiudadDeDistrito } from '../config/distritos'
+import type { DistritoId } from '../config/distritos'
+
+/** Distrito por defecto del parser: el operativo actual (comportamiento histórico). */
+const DISTRITO_POR_DEFECTO: DistritoId = 'cali_sur'
 
 // Campos que pueden venir mapeados desde las columnas del Excel (reporte Sigma).
 type CampoExcel =
@@ -228,6 +232,7 @@ export function estaNuevaOPendiente(estado: string | undefined): boolean {
 async function parseServiciosInterno(
   file: File,
   ciudadFiltro?: string,
+  distrito: DistritoId = DISTRITO_POR_DEFECTO,
 ): Promise<{ servicios: ServicioNuevo[]; descartadas: number }> {
   const buffer = await file.arrayBuffer()
   const workbook = XLSX.read(buffer, { type: 'array' })
@@ -260,7 +265,7 @@ async function parseServiciosInterno(
   }
 
   const ciudadFiltroNormalizada = ciudadFiltro
-    ? limpiarTexto(ciudadCanonica(ciudadFiltro) || ciudadFiltro)
+    ? limpiarTexto(canonicaEnDistrito(ciudadFiltro, distrito) || ciudadFiltro)
     : ''
 
   const servicios: ServicioNuevo[] = []
@@ -284,9 +289,9 @@ async function parseServiciosInterno(
     // Ignorar filas sin datos mínimos
     if (!numeroOrden || !ciudadCruda || !barrio || !tipoServicio) continue
 
-    // Lista blanca de jurisdicción: descarta órdenes de zonas ajenas.
-    // `esSucursalAutorizada` ya ignora el prefijo de operación ("Legon · ").
-    if (!esSucursalAutorizada(ciudadCruda)) {
+    // Lista blanca de jurisdicción del distrito: descarta órdenes de zonas
+    // ajenas. Ignora el prefijo de operación ("Legon · ") y resuelve alias.
+    if (!esCiudadDeDistrito(ciudadCruda, distrito)) {
       descartadas++
       continue
     }
@@ -294,7 +299,7 @@ async function parseServiciosInterno(
     // Se persiste el nombre canónico ("Legon · Tulua" → "Tulua",
     // "El Placer - Cerrito" → "Cerrito") para que la ciudad cruce con las
     // reglas de `reglas_asignacion`, que usan siempre la forma canónica.
-    const ciudad = ciudadCanonica(ciudadCruda)
+    const ciudad = canonicaEnDistrito(ciudadCruda, distrito)
 
     // Filtro opcional por ciudad contra la sucursal canónica.
     if (ciudadFiltroNormalizada && limpiarTexto(ciudad) !== ciudadFiltroNormalizada) continue
@@ -412,6 +417,11 @@ export function filtrarVentanaCierres<T extends { fecha_cierre?: string }>(
 export interface OpcionesParseoSigma {
   ciudadFiltro?: string
   /**
+   * Distrito cuya jurisdicción se aplica (registro `src/config/distritos.ts`).
+   * Por defecto `cali_sur`, el distrito operativo actual.
+   */
+  distrito?: DistritoId
+  /**
    * Claves normalizadas (`limpiarTexto(tipo_servicio)`) de la categoría
    * "Instalaciones y Traslados". Si no se pasa, el ruteo queda inactivo.
    */
@@ -440,10 +450,10 @@ export async function parseServiciosSigma(
   opciones: OpcionesParseoSigma | string = {},
 ): Promise<ParseoSigma> {
   // Retrocompatible: el segundo argumento era la ciudad como string.
-  const { ciudadFiltro, tiposInstalaciones, tiposCierres } =
+  const { ciudadFiltro, tiposInstalaciones, tiposCierres, distrito } =
     typeof opciones === 'string' ? { ciudadFiltro: opciones } : opciones
 
-  const { servicios, descartadas } = await parseServiciosInterno(file, ciudadFiltro)
+  const { servicios, descartadas } = await parseServiciosInterno(file, ciudadFiltro, distrito)
 
   const abiertos: ServicioNuevo[] = []
   const cerrados: ServicioNuevo[] = []
