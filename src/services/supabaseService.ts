@@ -251,6 +251,49 @@ export async function desvincularOperadoresDePatrulla(patrullaId: string): Promi
   return data?.length ?? 0
 }
 
+/**
+ * Elimina un técnico en cascada explícita (no depende de que las FK del entorno
+ * tengan ON DELETE configurado):
+ *   1. Libera todos sus barrios (`reglas_asignacion`).
+ *   2. Borra sus ciudades activas (`tecnicos_ciudades`).
+ *   3. Desvincula a los operadores que dependían de él si era patrulla.
+ *   4. Borra el registro de `tecnicos`.
+ * Las órdenes de `servicios` que tenía asignadas quedan en `tecnico_id = NULL`
+ * por la FK `ON DELETE SET NULL` (pasan a "Sin asignar").
+ */
+export async function eliminarTecnico(id: string): Promise<boolean> {
+  const { error: reglasError } = await supabase
+    .from('reglas_asignacion')
+    .delete()
+    .eq('tecnico_id', id)
+  if (reglasError) {
+    throw new Error(`No se pudieron liberar los barrios del técnico: ${reglasError.message}`)
+  }
+
+  const { error: ciudadesError } = await supabase
+    .from('tecnicos_ciudades')
+    .delete()
+    .eq('tecnico_id', id)
+  if (ciudadesError) {
+    throw new Error(`No se pudieron borrar las ciudades del técnico: ${ciudadesError.message}`)
+  }
+
+  await desvincularOperadoresDePatrulla(id)
+
+  const { data, error: tecnicoError } = await supabase
+    .from('tecnicos')
+    .delete()
+    .eq('id', id)
+    .select('id')
+  if (tecnicoError) {
+    throw new Error(`No se pudo eliminar el técnico: ${tecnicoError.message}`)
+  }
+  if (!data || data.length === 0) {
+    throw new Error('El técnico no existe o ya fue eliminado.')
+  }
+  return true
+}
+
 /** Devuelve las reglas de asignación con su técnico relacionado. */
 export async function getReglas(): Promise<ReglaConTecnico[]> {
   const [reglasResult, tecnicosResult] = await Promise.all([

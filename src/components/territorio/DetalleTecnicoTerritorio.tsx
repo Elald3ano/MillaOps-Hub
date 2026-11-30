@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
+  AlertTriangle,
   ArrowLeft,
   Bike,
   Car,
   Check,
-  CheckSquare,
   Loader2,
   MapPin,
   Pencil,
@@ -13,7 +13,7 @@ import {
   Search,
   Settings2,
   Shield,
-  Square,
+  Trash2,
   Truck,
   Users,
 } from 'lucide-react'
@@ -22,15 +22,15 @@ import {
   actualizarTecnico,
   asignarCuadrilla,
   desvincularOperadoresDePatrulla,
+  eliminarTecnico,
   getCatalogoBarrios,
   guardarCiudadesActivasTecnico,
 } from '../../services/supabaseService'
 import { barriosSemilla } from '../../lib/catalogoBarrios'
 import { limpiarBarrio, limpiarPrefijoNodo, limpiarTexto } from '../../lib/normalizer'
-import { TIPOS_SERVICIO_OFICIALES, TOTAL_TIPOS_SERVICIO } from '../../lib/tiposServicio'
 import { ciudadCanonica } from '../../lib/zonasPermitidas'
 import { cn } from '../../lib/utils'
-import type { ModalidadCuadrilla, ReglaConTecnico, Servicio, Tecnico } from '../../types'
+import type { ReglaConTecnico, Servicio, Tecnico } from '../../types'
 import type { ToastVariant } from '../ToastContainer'
 
 interface DetalleTecnicoTerritorioProps {
@@ -47,10 +47,9 @@ interface DetalleTecnicoTerritorioProps {
   onActualizado?: () => Promise<void>
 }
 
-// Estado editable de la cuadrilla de una ciudad.
+// Estado editable de la cuadrilla de una ciudad. El Operador de Zona cubre
+// TODOS los servicios de sus barrios: solo se editan los barrios.
 interface ConfigLocal {
-  modalidad: ModalidadCuadrilla
-  servicios: Set<string>
   barrios: Set<string>
 }
 
@@ -62,24 +61,22 @@ interface TransferenciaPendiente {
 }
 
 function configVacia(): ConfigLocal {
-  return { modalidad: 'general', servicios: new Set(), barrios: new Set() }
+  return { barrios: new Set() }
 }
 
 /**
- * Deriva la configuración inicial de cada ciudad a partir de las reglas del
- * técnico: reglas `tipo_servicio != null` → flotante; `tipo_servicio == null`
- * (prioridad 2) → general. Los barrios se normalizan al original visible en el
- * tablero para evitar desajustes por tildes/espacios.
+ * Deriva los barrios iniciales de cada ciudad a partir de las reglas del
+ * técnico. Las reglas legacy por servicio (`tipo_servicio != null`, antigua
+ * cuadrilla flotante) aportan sus barrios igual que las generales: al guardar
+ * se convierten en cobertura total del barrio. Los barrios se normalizan al
+ * original visible en el tablero para evitar desajustes por tildes/espacios.
  */
 function derivarConfigs(
   reglas: ReglaConTecnico[],
   tecnicoId: string,
   barriosPorCiudad: Map<string, Map<string, string>>,
 ): Record<string, ConfigLocal> {
-  const porCiudad = new Map<
-    string,
-    { general: Set<string>; flotante: Set<string>; servicios: Set<string> }
-  >()
+  const resultado: Record<string, ConfigLocal> = {}
 
   for (const r of reglas) {
     if (r.tecnico_id !== tecnicoId || !r.barrio) continue
@@ -90,25 +87,8 @@ function derivarConfigs(
     const original =
       barriosPorCiudad.get(ciudadKey)?.get(barrioKey) ?? limpiarPrefijoNodo(r.barrio)
 
-    let grupo = porCiudad.get(canonica)
-    if (!grupo) {
-      grupo = { general: new Set(), flotante: new Set(), servicios: new Set() }
-      porCiudad.set(canonica, grupo)
-    }
-    if (r.tipo_servicio) {
-      grupo.servicios.add(r.tipo_servicio)
-      grupo.flotante.add(original)
-    } else {
-      grupo.general.add(original)
-    }
-  }
-
-  const resultado: Record<string, ConfigLocal> = {}
-  for (const [ciudad, grupo] of porCiudad) {
-    resultado[ciudad] =
-      grupo.servicios.size > 0
-        ? { modalidad: 'flotante', servicios: grupo.servicios, barrios: grupo.flotante }
-        : { modalidad: 'general', servicios: new Set(), barrios: grupo.general }
+    const config = (resultado[canonica] ??= configVacia())
+    config.barrios.add(original)
   }
   return resultado
 }
@@ -152,7 +132,7 @@ function BadgeRol({ rol }: { rol: Tecnico['rol'] }) {
   )
 }
 
-/** Tablero de asignación por cuadrilla (general o flotante) para un técnico. */
+/** Tablero de asignación de barrios (cobertura total por barrio) para un técnico. */
 export function DetalleTecnicoTerritorio({
   tecnico,
   tecnicos,
@@ -168,8 +148,9 @@ export function DetalleTecnicoTerritorio({
   const [busquedaCiudad, setBusquedaCiudad] = useState('')
   const [guardandoCiudades, setGuardandoCiudades] = useState(false)
   const [guardandoCuadrilla, setGuardandoCuadrilla] = useState<string | null>(null)
-  const [busquedaServicio, setBusquedaServicio] = useState<Record<string, string>>({})
   const [transferencia, setTransferencia] = useState<TransferenciaPendiente | null>(null)
+  const [modalEliminar, setModalEliminar] = useState(false)
+  const [eliminando, setEliminando] = useState(false)
 
   // Ficha técnica (edición) y gestión de operadores a cargo (patrullas).
   const [modalEditar, setModalEditar] = useState(false)
@@ -218,6 +199,30 @@ export function DetalleTecnicoTerritorio({
     () => new Map(tecnicos.map((t) => [t.id, t.nombre])),
     [tecnicos],
   )
+
+  // Barrios distintos (ciudad|barrio) asignados al técnico: los que se liberan
+  // al eliminarlo.
+  const conteoBarrios = useMemo(() => {
+    const claves = new Set<string>()
+    for (const r of reglas) {
+      if (r.tecnico_id !== tecnico.id || !r.barrio) continue
+      const ciudad = ciudadCanonica(r.ciudad) || r.ciudad
+      claves.add(`${limpiarTexto(ciudad)}|${limpiarBarrio(r.barrio)}`)
+    }
+    return claves.size
+  }, [reglas, tecnico.id])
+
+  // Reglas legacy por servicio específico (antigua cuadrilla flotante) por
+  // ciudad canónica: se avisan y se reemplazan al guardar la cuadrilla.
+  const reglasLegacyPorCiudad = useMemo(() => {
+    const mapa = new Map<string, number>()
+    for (const r of reglas) {
+      if (r.tecnico_id !== tecnico.id || !r.tipo_servicio) continue
+      const canonica = ciudadCanonica(r.ciudad)
+      if (canonica) mapa.set(canonica, (mapa.get(canonica) ?? 0) + 1)
+    }
+    return mapa
+  }, [reglas, tecnico.id])
 
 
   // Todas las ciudades conocidas (reglas + servicios + ciudades activas del
@@ -345,19 +350,6 @@ export function DetalleTecnicoTerritorio({
     })
   }
 
-  function toggleModalidad(ciudad: string, modalidad: ModalidadCuadrilla) {
-    actualizarConfig(ciudad, (c) => ({ ...c, modalidad }))
-  }
-
-  function toggleServicio(ciudad: string, servicio: string) {
-    actualizarConfig(ciudad, (c) => {
-      const servicios = new Set(c.servicios)
-      if (servicios.has(servicio)) servicios.delete(servicio)
-      else servicios.add(servicio)
-      return { ...c, servicios }
-    })
-  }
-
   function toggleBarrio(ciudad: string, barrio: string) {
     actualizarConfig(ciudad, (c) => {
       const barrios = new Set(c.barrios)
@@ -377,24 +369,17 @@ export function DetalleTecnicoTerritorio({
     setTransferencia(null)
   }
 
-  function marcarTodosServicios(ciudad: string, todos: boolean) {
-    actualizarConfig(ciudad, (c) => ({
-      ...c,
-      servicios: todos ? new Set<string>(TIPOS_SERVICIO_OFICIALES) : new Set<string>(),
-    }))
-  }
-
   async function guardarCuadrilla(ciudad: string) {
     const config = configs[ciudad] ?? configVacia()
-    if (config.modalidad === 'flotante' && config.servicios.size === 0) {
-      notificar('Selecciona al menos un tipo de servicio para la cuadrilla flotante.', 'error')
-      return
-    }
     setGuardandoCuadrilla(ciudad)
     try {
+      // Siempre cobertura total del barrio (P2, `tipo_servicio = null`).
+      // `asignarCuadrilla` borra antes TODAS las reglas del técnico en la
+      // ciudad, incluidas las legacy por servicio, así que no hay choque con
+      // el índice único `(ciudad, barrio, tipo_servicio)`.
       const totalReglas = await asignarCuadrilla(tecnico.id, ciudad, {
-        modalidad: config.modalidad,
-        servicios: [...config.servicios],
+        modalidad: 'general',
+        servicios: [],
         barrios: [...config.barrios],
       })
       await onCambio?.()
@@ -495,6 +480,22 @@ export function DetalleTecnicoTerritorio({
       )
     } finally {
       setGuardandoOperadores(false)
+    }
+  }
+
+  async function confirmarEliminacion() {
+    setEliminando(true)
+    try {
+      await eliminarTecnico(tecnico.id)
+      setModalEliminar(false)
+      notificar(`Técnico ${tecnico.nombre} eliminado correctamente.`, 'success')
+      // Refresca técnicos, reglas y servicios (sus órdenes quedan sin asignar)
+      // y regresa al directorio: este técnico ya no existe.
+      await onCambio?.()
+      onVolver()
+    } catch (e) {
+      notificar(e instanceof Error ? e.message : 'No se pudo eliminar el técnico.', 'error')
+      setEliminando(false)
     }
   }
 
@@ -652,6 +653,13 @@ export function DetalleTecnicoTerritorio({
             >
               <Pencil className="size-4" /> Editar Ficha
             </button>
+            <button
+              type="button"
+              onClick={() => setModalEliminar(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-red-500"
+            >
+              <Trash2 className="size-4" /> Eliminar Técnico
+            </button>
           </div>
         </div>
 
@@ -793,19 +801,7 @@ export function DetalleTecnicoTerritorio({
           const barriosLista = [...barrios.values()].sort((a, b) => a.localeCompare(b))
           const total = barriosLista.length
           const seleccionados = config.barrios.size
-          // Servicios del catálogo oficial efectivamente marcados.
-          const serviciosSeleccionados = TIPOS_SERVICIO_OFICIALES.filter((s) =>
-            config.servicios.has(s),
-          )
-          // Servicios personalizados (reglas históricas fuera del catálogo).
-          const oficiales = new Set<string>(TIPOS_SERVICIO_OFICIALES)
-          const serviciosPersonalizados = [...config.servicios]
-            .filter((s) => !oficiales.has(s))
-            .sort((a, b) => a.localeCompare(b))
-          const queryServicio = limpiarTexto(busquedaServicio[ciudad] ?? '')
-          const serviciosFiltrados = TIPOS_SERVICIO_OFICIALES.filter(
-            (s) => !queryServicio || limpiarTexto(s).includes(queryServicio),
-          )
+          const reglasLegacy = reglasLegacyPorCiudad.get(ciudad) ?? 0
           const guardando = guardandoCuadrilla === ciudad
 
           return (
@@ -818,194 +814,21 @@ export function DetalleTecnicoTerritorio({
                   <MapPin className="size-4 text-slate-500" />
                   <h3 className="text-base font-semibold text-white">{ciudad}</h3>
                 </div>
-                <span
-                  className={cn(
-                    'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide ring-1',
-                    config.modalidad === 'flotante'
-                      ? 'bg-violet-500/10 text-violet-300 ring-violet-500/40'
-                      : 'bg-sky-500/10 text-sky-300 ring-sky-500/40',
-                  )}
-                >
-                  {config.modalidad === 'flotante' ? 'Flotante · Moto' : 'General · Carro'}
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold tracking-wide text-emerald-300 uppercase ring-1 ring-emerald-500/40">
+                  Todos los servicios
                 </span>
               </div>
 
-              {/* Selector de modalidad */}
-              <p className="mb-2 text-xs font-semibold tracking-wide text-slate-400 uppercase">
-                Modalidad de cuadrilla
-              </p>
-              <div className="mb-4 grid gap-2 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onClick={() => toggleModalidad(ciudad, 'general')}
-                  className={cn(
-                    'flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs font-medium transition',
-                    config.modalidad === 'general'
-                      ? 'border-sky-500 bg-sky-500/10 text-sky-200'
-                      : 'border-slate-700 text-slate-400 hover:bg-slate-800',
-                  )}
-                >
-                  <Truck className="size-4 shrink-0" />
+              {reglasLegacy > 0 && (
+                <p className="mb-4 flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-200">
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
                   <span>
-                    Todos los servicios
-                    <span className="block text-[11px] font-normal text-slate-500">
-                      Cuadrilla General / Carro
-                    </span>
+                    Este técnico tiene {reglasLegacy}{' '}
+                    {reglasLegacy === 1 ? 'regla antigua' : 'reglas antiguas'} por servicio
+                    específico en {ciudad}. Al guardar la cuadrilla se reemplazan por cobertura
+                    total de los barrios seleccionados.
                   </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => toggleModalidad(ciudad, 'flotante')}
-                  className={cn(
-                    'flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs font-medium transition',
-                    config.modalidad === 'flotante'
-                      ? 'border-violet-500 bg-violet-500/10 text-violet-200'
-                      : 'border-slate-700 text-slate-400 hover:bg-slate-800',
-                  )}
-                >
-                  <Bike className="size-4 shrink-0" />
-                  <span>
-                    Servicios específicos
-                    <span className="block text-[11px] font-normal text-slate-500">
-                      Cuadrilla Flotante / Moto
-                    </span>
-                  </span>
-                </button>
-              </div>
-
-              {/* Servicios (solo flotante) */}
-              {config.modalidad === 'flotante' && (
-                <div className="mb-4">
-                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-xs font-semibold tracking-wide text-violet-400 uppercase">
-                      Tipos de servicio que atiende
-                    </p>
-                    <span
-                      className={cn(
-                        'inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold ring-1',
-                        serviciosSeleccionados.length > 0
-                          ? 'bg-violet-500/15 text-violet-200 ring-violet-500/40'
-                          : 'bg-slate-800 text-slate-400 ring-slate-700',
-                      )}
-                    >
-                      {serviciosSeleccionados.length} de {TOTAL_TIPOS_SERVICIO} seleccionados
-                    </span>
-                  </div>
-
-                  {/* Barra de control */}
-                  <div className="mb-2 flex flex-col gap-2 sm:flex-row sm:items-center">
-                    <div className="relative flex-1">
-                      <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-slate-500" />
-                      <input
-                        type="search"
-                        value={busquedaServicio[ciudad] ?? ''}
-                        onChange={(e) =>
-                          setBusquedaServicio((prev) => ({ ...prev, [ciudad]: e.target.value }))
-                        }
-                        placeholder="Filtrar servicios (ej. onu, clave, router...)"
-                        aria-label="Filtrar tipos de servicio"
-                        className="w-full rounded-lg border border-slate-700 bg-slate-800 py-2 pr-3 pl-9 text-xs text-slate-200 outline-none transition placeholder:text-slate-500 focus:border-violet-500 focus:ring-2 focus:ring-violet-500/20"
-                      />
-                    </div>
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => marcarTodosServicios(ciudad, true)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-2 text-[11px] font-semibold text-slate-300 transition hover:bg-slate-700"
-                      >
-                        <CheckSquare className="size-3.5" /> Marcar Todos
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => marcarTodosServicios(ciudad, false)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-2 text-[11px] font-semibold text-slate-300 transition hover:bg-slate-700"
-                      >
-                        <Square className="size-3.5" /> Desmarcar Todos
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Área de checkboxes */}
-                  <div className="max-h-60 overflow-y-auto rounded-lg border border-slate-700 bg-slate-950/40 p-2">
-                    {serviciosFiltrados.length === 0 ? (
-                      <p className="py-6 text-center text-xs text-slate-500">
-                        Sin coincidencias para "{busquedaServicio[ciudad] ?? ''}".
-                      </p>
-                    ) : (
-                      <div className="grid grid-cols-1 gap-1 sm:grid-cols-2 xl:grid-cols-3">
-                        {serviciosFiltrados.map((servicio) => {
-                          const activo = config.servicios.has(servicio)
-                          return (
-                            <div
-                              key={servicio}
-                              role="checkbox"
-                              aria-checked={activo}
-                              tabIndex={0}
-                              onClick={(e) => {
-                                e.preventDefault()
-                                e.stopPropagation()
-                                toggleServicio(ciudad, servicio)
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === ' ' || e.key === 'Enter') {
-                                  e.preventDefault()
-                                  e.stopPropagation()
-                                  toggleServicio(ciudad, servicio)
-                                }
-                              }}
-                              className={cn(
-                                'flex cursor-pointer select-none items-center gap-2.5 rounded-lg border p-2 transition-colors',
-                                activo
-                                  ? 'border-violet-500/60 bg-violet-500/15 text-violet-100'
-                                  : 'border-slate-800 bg-slate-900/40 text-slate-300 hover:bg-slate-800/60',
-                              )}
-                            >
-                              {/* Caja visual personalizada de checkbox, sin foco invasivo */}
-                              <div
-                                className={cn(
-                                  'flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-all',
-                                  activo
-                                    ? 'border-violet-500 bg-violet-600'
-                                    : 'border-slate-600 bg-slate-950',
-                                )}
-                              >
-                                {activo && (
-                                  <Check className="h-3 w-3 text-white" strokeWidth={3} />
-                                )}
-                              </div>
-
-                              <span className="text-xs font-medium leading-tight">
-                                {servicio}
-                              </span>
-                            </div>
-                          )
-                        })}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Servicios históricos fuera del catálogo oficial */}
-                  {serviciosPersonalizados.length > 0 && (
-                    <div className="mt-2">
-                      <p className="mb-1 text-[11px] font-semibold tracking-wide text-amber-400 uppercase">
-                        Otros servicios ya asignados (fuera del catálogo)
-                      </p>
-                      <div className="flex flex-wrap gap-2">
-                        {serviciosPersonalizados.map((servicio) => (
-                          <button
-                            key={servicio}
-                            type="button"
-                            onClick={() => toggleServicio(ciudad, servicio)}
-                            className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/60 bg-amber-500/10 px-3 py-1 text-xs font-medium text-amber-200 transition hover:bg-amber-500/20"
-                          >
-                            <CheckSquare className="size-3" />
-                            {servicio}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
+                </p>
               )}
 
               {/* Tablero de barrios */}
@@ -1052,15 +875,9 @@ export function DetalleTecnicoTerritorio({
                             : undefined
                         }
                         onClick={() => {
-                          // En modo general (carro), un barrio de otro carro exige
-                          // confirmación de traspaso (1 barrio = 1 carro). En modo
-                          // flotante (moto), el clic solo marca/desmarca el chip; el
-                          // nombre del carro es únicamente informativo (coexistencia).
-                          if (
-                            config.modalidad === 'general' &&
-                            ajeno !== undefined &&
-                            !seleccionado
-                          ) {
+                          // Un barrio con otro dueño exige confirmación de
+                          // traspaso (1 barrio = 1 dueño de cobertura total).
+                          if (ajeno !== undefined && !seleccionado) {
                             solicitarTransferencia(ciudad, barrio, ajeno)
                           } else {
                             toggleBarrio(ciudad, barrio)
@@ -1069,9 +886,7 @@ export function DetalleTecnicoTerritorio({
                         className={cn(
                           'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition',
                           seleccionado
-                            ? config.modalidad === 'flotante'
-                              ? 'border-violet-500 bg-violet-500/20 text-violet-200 hover:bg-violet-500/30'
-                              : 'border-emerald-500 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                            ? 'border-emerald-500 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
                             : ajeno !== undefined
                               ? 'border-sky-500/50 bg-slate-800 text-slate-400 hover:bg-sky-500/10'
                               : 'border-slate-700 bg-slate-800 text-slate-400 hover:bg-slate-700',
@@ -1302,7 +1117,7 @@ export function DetalleTecnicoTerritorio({
                 <span>
                   Operador de Zona
                   <span className="block text-[11px] font-normal text-slate-500">
-                    Moto · Servicios específicos
+                    Moto · Todos los servicios de sus barrios
                   </span>
                 </span>
               </button>
@@ -1387,6 +1202,55 @@ export function DetalleTecnicoTerritorio({
             <strong className="text-slate-900">{tecnico.nombre}</strong>?
           </p>
         )}
+      </Modal>
+
+      {/* Modal Confirmar Eliminación del Técnico */}
+      <Modal
+        abierto={modalEliminar}
+        onCerrar={() => {
+          if (!eliminando) setModalEliminar(false)
+        }}
+        titulo="🗑️ Eliminar Técnico"
+        anchoMaximo="max-w-md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setModalEliminar(false)}
+              disabled={eliminando}
+              className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              onClick={() => void confirmarEliminacion()}
+              disabled={eliminando}
+              className="inline-flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-red-500 disabled:opacity-50"
+            >
+              {eliminando ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
+              Confirmar Eliminación
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-sm leading-relaxed text-slate-700">
+          <p>
+            ¿Estás seguro de eliminar a{' '}
+            <strong className="text-slate-900">{tecnico.nombre}</strong>? Se liberarán sus{' '}
+            <strong className="text-slate-900">{conteoBarrios}</strong>{' '}
+            {conteoBarrios === 1 ? 'barrio asignado' : 'barrios asignados'} y se desvinculará de
+            cualquier patrulla.
+          </p>
+          {esPatrulla && operadoresAsignados.length > 0 && (
+            <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 ring-1 ring-amber-200">
+              {operadoresAsignados.length}{' '}
+              {operadoresAsignados.length === 1 ? 'operador quedará' : 'operadores quedarán'} sin
+              patrulla.
+            </p>
+          )}
+          <p className="text-xs font-semibold text-red-600">Esta acción no se puede deshacer.</p>
+        </div>
       </Modal>
     </div>
   )

@@ -577,7 +577,7 @@ export function DirectorioTecnicos({
                 <span>
                   Operador de Zona
                   <span className="block text-[11px] font-normal text-slate-500">
-                    Moto · Servicios específicos
+                    Moto · Todos los servicios de sus barrios
                   </span>
                 </span>
               </button>
