@@ -4,7 +4,7 @@ import { limpiarBarrio, limpiarPrefijoOperacion, limpiarTexto } from '../lib/nor
  * Registro central de distritos (fuente única de jurisdicción).
  *
  * Cada distrito declara sus sucursales canónicas (sin tildes, misma forma que
- * devuelve `ciudadCanonica`), los alias con que Sigma las escribe y las
+ * devuelven `canonicaGlobal` y `canonicaEnDistrito`), los alias con que Sigma las escribe y las
  * ciudades excluidas de forma explícita. Para agregar un distrito basta con
  * añadirlo aquí: la base de datos guarda `distrito` como TEXT sin CHECK.
  *

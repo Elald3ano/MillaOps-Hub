@@ -54,7 +54,7 @@ export function AnaliticaDashboard({
   const [modalCargaAbierto, setModalCargaAbierto] = useState(false)
 
   // Canónica de la ciudad dentro del distrito activo ('' si es ajena).
-  const ciudadCanonica = useCallback(
+  const canonicaDelDistrito = useCallback(
     (ciudad: string | null | undefined) => canonicaEnDistrito(ciudad, distritoId),
     [distritoId],
   )
@@ -69,21 +69,21 @@ export function AnaliticaDashboard({
   const opcionesSucursales = useMemo<MultiSelectOpcion[]>(() => {
     const conteo = new Map<string, number>()
     for (const s of serviciosAutorizados) {
-      const canonica = ciudadCanonica(s.ciudad)
+      const canonica = canonicaDelDistrito(s.ciudad)
       if (!canonica) continue
       conteo.set(canonica, (conteo.get(canonica) ?? 0) + 1)
     }
     return [...conteo.entries()]
       .sort((a, b) => a[0].localeCompare(b[0]))
       .map(([ciudad, cantidad]) => ({ id: ciudad, label: ciudad, count: cantidad }))
-  }, [serviciosAutorizados, ciudadCanonica])
+  }, [serviciosAutorizados, canonicaDelDistrito])
 
   const serviciosFiltrados = useMemo(() => {
     if (sucursalesSeleccionadas.length === 0) return serviciosAutorizados
     return serviciosAutorizados.filter((s) =>
-      sucursalesSeleccionadas.includes(ciudadCanonica(s.ciudad)),
+      sucursalesSeleccionadas.includes(canonicaDelDistrito(s.ciudad)),
     )
-  }, [serviciosAutorizados, sucursalesSeleccionadas, ciudadCanonica])
+  }, [serviciosAutorizados, sucursalesSeleccionadas, canonicaDelDistrito])
 
   // Resuelve los IDs seleccionados a objetos `Tecnico` (sintético para 'sin_asignar').
   const tecnicosSeleccionados = useMemo<Tecnico[]>(() => {
@@ -107,11 +107,11 @@ export function AnaliticaDashboard({
     return serviciosFiltrados.filter((s) => {
       if (s.tecnico_id === null) {
         if (!incluyeSinAsignar) return false
-        return !sinAsignarCiudad || ciudadCanonica(s.ciudad) === sinAsignarCiudad
+        return !sinAsignarCiudad || canonicaDelDistrito(s.ciudad) === sinAsignarCiudad
       }
       return set.has(s.tecnico_id)
     })
-  }, [serviciosFiltrados, tecnicosSeleccionadosIds, sinAsignarCiudad, ciudadCanonica])
+  }, [serviciosFiltrados, tecnicosSeleccionadosIds, sinAsignarCiudad, canonicaDelDistrito])
 
   // Añade o remueve un técnico de la selección múltiple.
   // El confinamiento por ciudad SOLO altera qué checkboxes quedan marcados:
@@ -163,7 +163,7 @@ export function AnaliticaDashboard({
     setBarrioExpandido(null)
     const ids = new Set(
       serviciosFiltrados
-        .filter((s) => s.tecnico_id && ciudadCanonica(s.ciudad) === ciudad)
+        .filter((s) => s.tecnico_id && canonicaDelDistrito(s.ciudad) === ciudad)
         .map((s) => s.tecnico_id as string),
     )
     setTecnicosSeleccionadosIds([...ids])
@@ -174,7 +174,7 @@ export function AnaliticaDashboard({
   const deseleccionarTodosDeCiudad = (ciudad: string) => {
     const ids = new Set(
       serviciosFiltrados
-        .filter((s) => s.tecnico_id && ciudadCanonica(s.ciudad) === ciudad)
+        .filter((s) => s.tecnico_id && canonicaDelDistrito(s.ciudad) === ciudad)
         .map((s) => s.tecnico_id as string),
     )
     setTecnicosSeleccionadosIds((prev) => {

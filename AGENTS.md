@@ -2,7 +2,13 @@
 
 1. **Invariantes Inviolables:**
    - Todo cruce territorial usa `limpiarBarrio` y `limpiarTexto` de `src/lib/normalizer.ts`.
-   - Únicamente se permiten las 29 sucursales autorizadas de `src/lib/zonasPermitidas.ts`.
+   - **Jurisdicción por distrito:** se lee SIEMPRE del distrito activo en el registro
+     `src/config/distritos.ts` (sucursales, alias y excluidas). Nada se fija en Cali.
+     - Canonizar la ciudad antes de escribir: `canonicaGlobal` (rechazar `''` o un distrito
+       distinto al del técnico).
+     - Vistas y filtros: `canonicaEnDistrito(ciudad, distritoId)` / `esCiudadDeDistrito`.
+     - Claves: `claveCiudadEnDistrito` y `claveBarrioEnDistrito`
+       (`${limpiarTexto(canónica)}|${limpiarBarrio(barrio)}`).
    - **Células Territoriales** (el modelo de cuadrillas flotantes por servicio específico queda
      formalmente retirado de la interfaz):
      - 🛵 **Operador de Zona (Moto):** titular absoluto del 100% de los servicios del barrio

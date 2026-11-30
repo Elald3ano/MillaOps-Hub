@@ -7,7 +7,8 @@ import { limpiarBarrio } from './normalizer'
  * que exista el primer despacho de esa ciudad. Los barrios vivos (reglas y
  * servicios) se suman aparte; aquí solo van los que no dependen de datos.
  *
- * Clave: nombre canónico de la ciudad (igual que `SUCURSALES_AUTORIZADAS`).
+ * Clave: nombre canónico de la ciudad, tal como figura en `sucursales` del
+ * registro `src/config/distritos.ts` (la forma que devuelve `canonicaEnDistrito`).
  * Valor: nombres legibles SIN el prefijo de nodo comercial (R1-, R2-, etc.),
  * porque `limpiarBarrio` los elimina de todos modos al construir la clave.
  */

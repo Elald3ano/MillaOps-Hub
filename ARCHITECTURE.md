@@ -196,27 +196,34 @@ viva (verificado contra la tabla real), por lo que no requieren migración incre
 
 ## 2. Motor de Ingesta y Reglas de Negocio Territoriales
 
-### 2.1 Filtro de Jurisdicción — `src/lib/zonasPermitidas.ts`
+### 2.1 Filtro de Jurisdicción — `src/config/distritos.ts` (Fase 4)
 
-Lista blanca operativa de **29 sucursales autorizadas** (`SUCURSALES_AUTORIZADAS`):
+> `src/lib/zonasPermitidas.ts` (lista blanca fija en Cali) se **retiró** en la Fase 4. La
+> jurisdicción se lee del **distrito activo** en el registro central. La descripción completa
+> del registro y de los distritos queda para la documentación de la Fase 5.
 
-```
-Zarzal, Yumbo, Villa Gorgona, Tulua, Toro Valle, Todos los Santos, Sonso,
-Santander de Quilichao, Roldanillo, Puerto Tejada, Presidente Valle, Palmira,
-Miranda, Jamundi, Poblado Valle, Guacari, Florida, Chancos, Cerrito, Carmelo,
-Candelaria, Caloto, Cali, La Union Valle, La Paila, Bugalagrande, Buga,
-BuenaVentura, Andalucia
-```
+Cada distrito (`cali_sur`: 29 sucursales; `eje`: 29) declara `sucursales`, `aliases` y
+`excluidas` (Villa Rica en `cali_sur`). El registro valida al cargar que ninguna ciudad o alias
+pertenezca a dos distritos.
 
-1. `Set` precalculado con `limpiarTexto` (búsqueda O(1)).
-2. `ALIASES` resuelve variantes de Sigma hacia su forma canónica (`Toro → Toro Valle`,
-   `Presidente → Presidente Valle`, `Los Mangos* → Cali`, `La Unión/Unión* → La Union Valle`,
-   `La Paila Valle → La Paila`).
-3. `esSucursalAutorizada()` devuelve `true` solo si la ciudad normalizada está en el set o vía
-   alias. Cualquier ciudad ajena (Pereira, Manizales, Medellín, Bogotá, etc.) se descarta.
-4. `ciudadCanonica()` devuelve el nombre canónico exacto de la lista blanca (`''` si es ajena).
+| Función | Uso |
+|---|---|
+| `canonicaGlobal(ciudad)` | Canónica en cualquier distrito (`''` si no registrada). Antes de **escribir** reglas, ciudades activas y catálogo. |
+| `canonicaEnDistrito(ciudad, d)` / `esCiudadDeDistrito` | Vistas, filtros y parser del distrito activo. |
+| `claveCiudadEnDistrito` / `claveBarrioEnDistrito` | Claves `${limpiarTexto(canónica)}\|${limpiarBarrio(barrio)}`. |
+| `ciudadExcluidaEn(ciudad, d)` | Separa exclusiones por configuración (línea neutra) de filas ajenas (⚠️ ignoradas). |
 
-Se aplica en `parseServiciosExcel` (ingesta) y en `getServiciosActivos` (lectura).
+Cambios de la Fase 4:
+- **Lecturas por distrito:** `getTecnicos`, `getReglas` (por distrito del técnico),
+  `getCiudadesActivas`, `getCatalogoBarrios`, servicios, silos y auditorías.
+- **Escrituras validadas:** `crearTecnico`/`asegurarTecnicos` escriben `tecnicos.distrito`;
+  una patrulla de otro distrito se rechaza; `asignarCuadrilla`, `importarMatrizDesdeExcel`
+  (todo o nada), `guardarCiudadesActivasTecnico` y `sincronizarCatalogoBarrios` canonizan y
+  rechazan ciudades no registradas o de otro distrito sin escribir.
+- **Vistas:** Centro de Mando, Gestión Territorial, Cierres Técnicos, Auditoría
+  (`calcularCierres(..., distrito)`) y PDF ("Consolidado {distrito}") usan el distrito activo.
+- **Previsualización:** `previsualizarIntake` (sin persistencia) en `DistritoEnPreparacion`
+  muestra por ciudad las órdenes sin asignar de un distrito aún bloqueado en `faseIntake.ts`.
 
 ### 2.2 Parser de Excel — `src/services/excelParser.ts`
 
@@ -452,9 +459,10 @@ cuando hay >1. Exporta planilla conjunta por grupos.
    Todo cruce geográfico usa `limpiarTexto`; el barrio usa `limpiarBarrio` (fusiona nodos sin tocar
    el prefijo de ciudad). Prohibido comparar cadenas crudas en claves de asignación.
 
-2. **La lista blanca de jurisdicción (29 sucursales) se aplica SIEMPRE en la ingesta.**
-   `esSucursalAutorizada` en `parseServiciosExcel` y `getServiciosActivos`. Ninguna zona ajena entra
-   al despacho, a las métricas ni a los PDF.
+2. **La jurisdicción del distrito activo se aplica SIEMPRE** (Fase 4).
+   Se lee de `src/config/distritos.ts` (`esCiudadDeDistrito`, `canonicaEnDistrito`,
+   `canonicaGlobal`, `claveCiudadEnDistrito`, `claveBarrioEnDistrito`); nada se fija en Cali.
+   Ninguna zona ajena entra al despacho, a las métricas ni a los PDF.
 
 3. **Células Territoriales.**
    El modelo de cuadrillas flotantes por servicio específico queda **formalmente retirado de la
@@ -476,9 +484,11 @@ cuando hay >1. Exporta planilla conjunta por grupos.
 ```
 src/
   App.tsx                              Orquestador: 3 pestañas, estados globales, flujos
+  config/
+    distritos.ts                       registro de distritos: jurisdicción y claves canónicas (invariante #2)
+    faseIntake.ts                      distritos con carga de datos habilitada
   lib/
     normalizer.ts                      limpiarTexto / limpiarPrefijoNodo / limpiarBarrio (invariante #1)
-    zonasPermitidas.ts                 lista blanca 29 + aliases (invariante #2)
     catalogoBarrios.ts                 semilla de barrios por ciudad (cold start territorial)
     sla.ts                             semáforo SLA (≤1 verde · 2 amarillo · ≥3 rojo)
     tiposServicio.ts                   catálogo oficial de 73 tipos + clasificación liviano/pesado
