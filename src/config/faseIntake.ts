@@ -1,17 +1,16 @@
 import type { DistritoId } from './distritos'
 
 /**
- * ⚠️ BLOQUEO TEMPORAL HASTA LAS FASES 3 Y 4 — PUNTO ÚNICO DE RETIRO.
+ * Distritos con módulos y carga de datos habilitados — PUNTO ÚNICO DE CONTROL.
  *
- * `reemplazarServiciosActivos` todavía borra TODOS los lotes sin filtrar por
- * distrito, y las lecturas siguen siendo de Cali Sur. Mientras eso no cambie,
- * solo los distritos de este conjunto muestran módulos y datos; el resto ve
- * "Distrito en preparación" (ni datos de Cali ni carga de informes).
+ * Desde la Fase 4 la línea base, los silos, las lecturas y las vistas están
+ * confinados por distrito, así que el Eje Cafetero queda habilitado. Un
+ * distrito fuera de este conjunto ve "Distrito en preparación" (con la
+ * previsualización sin escrituras).
  *
- * Para retirar el bloqueo: hacer que `distritoConDatosHabilitados` devuelva
- * siempre `true` (o eliminar este archivo y su único uso en `App.tsx`).
+ * Para volver a bloquear un distrito basta con quitarlo de este conjunto.
  */
-const DISTRITOS_CON_DATOS: ReadonlySet<DistritoId> = new Set<DistritoId>(['cali_sur'])
+const DISTRITOS_CON_DATOS: ReadonlySet<DistritoId> = new Set<DistritoId>(['cali_sur', 'eje'])
 
 /** ¿El distrito tiene habilitados los módulos y la carga de datos? */
 export function distritoConDatosHabilitados(id: DistritoId): boolean {
