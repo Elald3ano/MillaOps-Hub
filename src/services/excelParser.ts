@@ -2,7 +2,7 @@ import { differenceInCalendarDays } from 'date-fns'
 import * as XLSX from 'xlsx'
 import type { CierreTecnico, FilaMatrizImport, ServicioNuevo } from '../types'
 import { limpiarTexto } from '../lib/normalizer'
-import { esSucursalAutorizada } from '../lib/zonasPermitidas'
+import { ciudadCanonica, esSucursalAutorizada } from '../lib/zonasPermitidas'
 
 // Campos que pueden venir mapeados desde las columnas del Excel (reporte Sigma).
 type CampoExcel =
@@ -259,7 +259,9 @@ async function parseServiciosInterno(
     throw new Error(`Faltan columnas requeridas en el archivo: ${faltantes.join(', ')}`)
   }
 
-  const ciudadFiltroNormalizada = ciudadFiltro?.trim().toLowerCase()
+  const ciudadFiltroNormalizada = ciudadFiltro
+    ? limpiarTexto(ciudadCanonica(ciudadFiltro) || ciudadFiltro)
+    : ''
 
   const servicios: ServicioNuevo[] = []
   let descartadas = 0
@@ -268,7 +270,7 @@ async function parseServiciosInterno(
     const fila = filas[i] ?? []
 
     const numeroOrden = obtenerTexto(fila, indicePorCampo.get('numero_orden'))
-    const ciudad = obtenerTexto(fila, indicePorCampo.get('ciudad'))
+    const ciudadCruda = obtenerTexto(fila, indicePorCampo.get('ciudad'))
     const barrio = obtenerTexto(fila, indicePorCampo.get('barrio'))
     const tipoServicio = obtenerTexto(fila, indicePorCampo.get('tipo_servicio'))
     const direccion = obtenerTexto(fila, indicePorCampo.get('direccion'))
@@ -280,16 +282,22 @@ async function parseServiciosInterno(
     const tecnicoSigma = obtenerTexto(fila, indicePorCampo.get('tecnico_sigma'))
 
     // Ignorar filas sin datos mínimos
-    if (!numeroOrden || !ciudad || !barrio || !tipoServicio) continue
+    if (!numeroOrden || !ciudadCruda || !barrio || !tipoServicio) continue
 
     // Lista blanca de jurisdicción: descarta órdenes de zonas ajenas.
-    if (!esSucursalAutorizada(ciudad)) {
+    // `esSucursalAutorizada` ya ignora el prefijo de operación ("Legon · ").
+    if (!esSucursalAutorizada(ciudadCruda)) {
       descartadas++
       continue
     }
 
-    // Filtro opcional por ciudad (case-insensitive) contra la columna "Sucursal"
-    if (ciudadFiltroNormalizada && ciudad.toLowerCase() !== ciudadFiltroNormalizada) continue
+    // Se persiste el nombre canónico ("Legon · Tulua" → "Tulua",
+    // "El Placer - Cerrito" → "Cerrito") para que la ciudad cruce con las
+    // reglas de `reglas_asignacion`, que usan siempre la forma canónica.
+    const ciudad = ciudadCanonica(ciudadCruda)
+
+    // Filtro opcional por ciudad contra la sucursal canónica.
+    if (ciudadFiltroNormalizada && limpiarTexto(ciudad) !== ciudadFiltroNormalizada) continue
 
     const fechaCreacion = parsearFecha(obtenerValor(fila, indicePorCampo.get('fecha_creacion')))
     if (!fechaCreacion) continue

@@ -1284,6 +1284,10 @@ export async function obtenerInstalacionesActivas(): Promise<ServicioNuevo[]> {
 export async function reemplazarInstalacionesActivas(
   instalaciones: ServicioNuevo[],
 ): Promise<number> {
+  // 0. Blindaje: un lote vacío (archivo vacío, corrupto o con formato
+  //    inesperado) NUNCA vacía la tabla; se conserva el conjunto vigente.
+  if (instalaciones.length === 0) return 0
+
   // 1. Borrar el conjunto anterior. `.neq` sobre la PK cubre "todas las filas"
   //    porque PostgREST rechaza un DELETE sin filtro.
   const { error: delError } = await supabase
@@ -1375,6 +1379,9 @@ export async function obtenerCierresRecientes(): Promise<CierreTecnico[]> {
  * la pantalla y la base reflejen exactamente la misma ventana.
  */
 export async function reemplazarCierresRecientes(cierres: CierreTecnico[]): Promise<number> {
+  // Blindaje: un lote vacío NUNCA vacía la ventana de 7 días vigente.
+  if (cierres.length === 0) return 0
+
   const { error: delError } = await supabase
     .from('servicios_cierres')
     .delete()

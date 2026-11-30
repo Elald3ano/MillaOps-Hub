@@ -10,7 +10,7 @@ interface FileUploadProps {
   onExito?: () => void
 }
 
-const EXTENSIONES_VALIDAS = ['.xlsx', '.xls']
+const EXTENSIONES_VALIDAS = ['.xlsx', '.xls', '.csv']
 
 function esExcelValido(file: File): boolean {
   const nombre = file.name.toLowerCase()
@@ -34,7 +34,7 @@ export function FileUpload({ procesando, onProcesar, onExito }: FileUploadProps)
   function seleccionarArchivo(file: File | undefined) {
     if (!file) return
     if (!esExcelValido(file)) {
-      setErrorLocal('Formato no válido. Sube un archivo .xlsx o .xls.')
+      setErrorLocal('Formato no válido. Sube un archivo .xlsx, .xls o .csv.')
       return
     }
     setErrorLocal(null)
@@ -106,7 +106,7 @@ export function FileUpload({ procesando, onProcesar, onExito }: FileUploadProps)
             <p className="text-sm font-medium text-slate-700">
               Arrastra tu archivo aquí o haz clic para seleccionarlo
             </p>
-            <p className="text-xs text-slate-500">Formatos admitidos: .xlsx, .xls</p>
+            <p className="text-xs text-slate-500">Formatos admitidos: .xlsx, .xls, .csv</p>
           </>
         )}
       </div>
@@ -114,7 +114,7 @@ export function FileUpload({ procesando, onProcesar, onExito }: FileUploadProps)
       <input
         ref={inputRef}
         type="file"
-        accept=".xlsx,.xls"
+        accept=".xlsx,.xls,.csv"
         className="sr-only"
         onChange={handleInputChange}
         disabled={procesando}

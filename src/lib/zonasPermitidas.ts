@@ -1,4 +1,4 @@
-import { limpiarTexto } from './normalizer'
+import { limpiarPrefijoOperacion, limpiarTexto } from './normalizer'
 
 // Lista de sucursales autorizadas (jurisdicción operativa).
 export const SUCURSALES_AUTORIZADAS = [
@@ -49,6 +49,15 @@ const ALIASES: Record<string, string> = {
   [limpiarTexto('Union')]: limpiarTexto('La Union Valle'),
   [limpiarTexto('Union Valle')]: limpiarTexto('La Union Valle'),
   [limpiarTexto('La Paila Valle')]: limpiarTexto('La Paila'),
+  // Subzonas del reporte unificado multioperación (Sigma, nov-2026).
+  [limpiarTexto('El Placer - Cerrito')]: limpiarTexto('Cerrito'),
+  [limpiarTexto('Cerrito 2-CableProyectos')]: limpiarTexto('Cerrito'),
+  [limpiarTexto('LomaLinda - Cali')]: limpiarTexto('Cali'),
+}
+
+/** Clave normalizada de una sucursal: sin prefijo de operación ("Legon · "). */
+function claveSucursal(ciudad: string): string {
+  return limpiarTexto(limpiarPrefijoOperacion(ciudad))
 }
 
 /**
@@ -57,7 +66,7 @@ const ALIASES: Record<string, string> = {
  */
 export function esSucursalAutorizada(ciudad: string | null | undefined): boolean {
   if (!ciudad) return false
-  const limpio = limpiarTexto(ciudad)
+  const limpio = claveSucursal(ciudad)
   return SUCURSALES_SET.has(limpio) || SUCURSALES_SET.has(ALIASES[limpio] || '')
 }
 
@@ -81,5 +90,5 @@ for (const [aliasKey, aliasTarget] of Object.entries(ALIASES)) {
  */
 export function ciudadCanonica(ciudad: string | null | undefined): string {
   if (!ciudad) return ''
-  return CANONICAS_POR_LIMPIO.get(limpiarTexto(ciudad)) ?? ''
+  return CANONICAS_POR_LIMPIO.get(claveSucursal(ciudad)) ?? ''
 }

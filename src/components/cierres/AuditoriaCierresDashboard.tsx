@@ -93,14 +93,14 @@ function Dropzone({
               <p className="text-[10px] text-slate-500">{formatearTamano(archivo.size)}</p>
             </>
           ) : (
-            <p className="text-xs text-slate-400">Arrastra o haz clic para subir .xlsx</p>
+            <p className="text-xs text-slate-400">Arrastra o haz clic para subir .xlsx o .csv</p>
           )}
         </div>
       </div>
       <input
         ref={inputRef}
         type="file"
-        accept=".xlsx,.xls"
+        accept=".xlsx,.xls,.csv"
         className="sr-only"
         onChange={handleChange}
         disabled={deshabilitado}

@@ -332,7 +332,7 @@ export function DirectorioTecnicos({
             <input
               ref={archivoMatrizRef}
               type="file"
-              accept=".xlsx,.xls"
+              accept=".xlsx,.xls,.csv"
               className="sr-only"
               onChange={(e) => {
                 const archivo = e.target.files?.[0]

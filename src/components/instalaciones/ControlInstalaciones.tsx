@@ -1275,7 +1275,7 @@ export function ControlInstalaciones({
                 Subir reporte Sigma
                 <input
                   type="file"
-                  accept=".xlsx,.xls"
+                  accept=".xlsx,.xls,.csv"
                   className="sr-only"
                   disabled={procesando}
                   onChange={(e) => {

@@ -19,6 +19,18 @@ export function limpiarTexto(str: string | null | undefined): string {
     .trim()
 }
 
+/**
+ * Elimina el prefijo de operación que Sigma antepone a la sucursal desde el
+ * reporte unificado multioperación: `"<Operación> · <Ciudad>"`.
+ * Ejemplo: "Legon · Tulua" → "Tulua"
+ * Ejemplo: "Tulua" → "Tulua" (sin separador, se conserva)
+ */
+export function limpiarPrefijoOperacion(sucursal: string | null | undefined): string {
+  if (!sucursal) return ''
+  const idx = sucursal.lastIndexOf('·')
+  return (idx === -1 ? sucursal : sucursal.slice(idx + 1)).trim()
+}
+
 // Expresión regular que detecta prefijos comerciales de nodo:
 // 1 a 4 letras + guion opcional + 1 a 3 dígitos + guion o espacio.
 // Ejemplos detectados: "JAMD-01 ", "JAMD-02 - ", "BV06 - ", "CCO02 ", "T10 ",
