@@ -506,20 +506,28 @@ export async function parseServiciosSigma(
   return { abiertos, cerrados, instalaciones, cierresRecientes, ignoradas: descartadas }
 }
 
+/** Universo completo de un corte, confinado a un distrito. */
+export interface CorteDistrito {
+  /** Órdenes del distrito (abiertas + cerradas + instalaciones). */
+  servicios: ServicioNuevo[]
+  /** Filas de otras ciudades/distritos descartadas por la jurisdicción. */
+  ignoradas: number
+}
+
 /**
- * Lee un archivo Excel (.xlsx/.xls) y lo transforma en servicios listos para
- * asignar. Devuelve servicios con `estado: 'ABIERTO'` y `tecnico_id: null`.
- *
- * Retrocompatible: concatena abiertos + cerrados + instalaciones para los
- * llamadores que necesitan el universo completo (p. ej. la auditoría de cierres).
- * La ventana de 7 días vive en `cierresRecientes`, NO recorta este resultado.
+ * Lee un reporte Sigma (.xlsx/.xls/.csv) y devuelve el universo completo del
+ * distrito (abiertos + cerrados + instalaciones) para la auditoría de cierres,
+ * junto con cuántas filas de otros distritos se ignoraron. La ventana de 7
+ * días vive en `cierresRecientes` y NO recorta este resultado.
  */
 export async function parseServiciosExcel(
   file: File,
-  ciudadFiltro?: string,
-): Promise<ServicioNuevo[]> {
-  const { abiertos, cerrados, instalaciones } = await parseServiciosSigma(file, ciudadFiltro)
-  return [...abiertos, ...cerrados, ...instalaciones]
+  distrito: DistritoId,
+): Promise<CorteDistrito> {
+  const { abiertos, cerrados, instalaciones, ignoradas } = await parseServiciosSigma(file, {
+    distrito,
+  })
+  return { servicios: [...abiertos, ...cerrados, ...instalaciones], ignoradas }
 }
 
 // ---- Parseo de la matriz de asignación (importación masiva) ----

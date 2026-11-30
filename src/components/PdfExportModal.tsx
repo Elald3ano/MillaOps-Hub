@@ -4,6 +4,7 @@ import { Modal } from './Modal'
 import { conRetraso } from '../lib/sla'
 import type { PlanillaTecnico } from '../services/pdfGenerator'
 import { limpiarTexto } from '../lib/normalizer'
+import { useDistrito } from '../hooks/useDistrito'
 import { cn } from '../lib/utils'
 import type { Servicio, Tecnico } from '../types'
 import type { ToastVariant } from './ToastContainer'
@@ -31,6 +32,7 @@ export function PdfExportModal({
   ciudadInicial,
   notificar,
 }: PdfExportModalProps) {
+  const { distrito } = useDistrito()
   const [modo, setModo] = useState<Modo>('consolidado')
   const [tecnicoId, setTecnicoId] = useState('')
   const [soloCriticas, setSoloCriticas] = useState(false)
@@ -115,12 +117,14 @@ export function PdfExportModal({
       const { generarPlanillaPdf, nombrePlanillaPdf } = await import('../services/pdfGenerator')
       const gruposAExportar =
         modo === 'especifico' ? grupos.filter((g) => g.tecnico.id === tecnicoId) : grupos
-      const ciudadEtiqueta = ciudad === TODAS ? 'Consolidado Regional' : ciudad
-      const doc = await generarPlanillaPdf(gruposAExportar, {
-        soloCriticas,
-        ciudad: ciudadEtiqueta,
-      })
-      doc.save(nombrePlanillaPdf(gruposAExportar, ciudadEtiqueta))
+      // Bandera explícita de consolidado del distrito (no se compara texto).
+      const esConsolidado = ciudad === TODAS
+      const alcance = {
+        ciudad: esConsolidado ? `Consolidado ${distrito.nombre}` : ciudad,
+        consolidadoDistrito: esConsolidado ? distrito.nombre : undefined,
+      }
+      const doc = await generarPlanillaPdf(gruposAExportar, { soloCriticas, ...alcance })
+      doc.save(nombrePlanillaPdf(gruposAExportar, alcance))
       notificar('Planilla PDF generada correctamente.', 'success')
       onCerrar()
     } catch (error) {
@@ -216,7 +220,7 @@ export function PdfExportModal({
             onChange={(e) => cambiarCiudad(e.target.value)}
             className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm outline-none transition focus:border-slate-500 focus:ring-2 focus:ring-slate-200"
           >
-            <option value={TODAS}>Todas las ciudades (Consolidado Regional)</option>
+            <option value={TODAS}>Todas las ciudades (Consolidado {distrito.nombre})</option>
             {opcionesCiudad.map(({ nombre, total }) => (
               <option key={nombre} value={nombre}>
                 {nombre} ({total})

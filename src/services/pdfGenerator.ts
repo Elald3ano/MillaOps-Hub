@@ -34,6 +34,12 @@ export interface OpcionesPdf {
   soloCriticas: boolean
   ciudad: string
   /**
+   * Nombre del distrito cuando la planilla es el consolidado de TODAS sus
+   * ciudades: el encabezado y el archivo dicen "Consolidado <distrito>".
+   * Se pasa como bandera explícita; nunca se deduce comparando `ciudad`.
+   */
+  consolidadoDistrito?: string
+  /**
    * Si es `true`, el PDF conserva el orden exacto en que llegaron las órdenes
    * (filtradas y ordenadas por la pantalla). Si es `false`/`undefined`, se
    * reordena por SLA descendente (regla de oro del modal masivo matutino).
@@ -134,7 +140,14 @@ function dibujarEncabezado(doc: jsPDF, grupo: PlanillaTecnico, opciones: Opcione
   doc.setFont('helvetica', 'normal')
   doc.setFontSize(7.5)
   doc.setTextColor(148, 163, 184)
-  doc.text('MillaOps Hub', ancho - MARGEN, 13, { align: 'right' })
+  doc.text(
+    opciones.consolidadoDistrito
+      ? `MillaOps Hub · Consolidado ${opciones.consolidadoDistrito}`
+      : 'MillaOps Hub',
+    ancho - MARGEN,
+    13,
+    { align: 'right' },
+  )
 
   doc.setFont('helvetica', 'normal')
   doc.setFontSize(9)
@@ -466,7 +479,7 @@ export async function generarPlanillaPdf(
   // Nomenclatura inteligente: el archivo lleva el nombre del técnico cuando la
   // planilla es suya; si es consolidada, indica la ciudad o la escala regional.
   const timestamp = marcaDeTiempo()
-  const nombreArchivo = nombrePlanillaPdf(gruposFiltrados, opciones.ciudad, timestamp)
+  const nombreArchivo = nombrePlanillaPdf(gruposFiltrados, opciones, timestamp)
 
   doc.setProperties({ title: nombreArchivo.replace(/\.pdf$/, '') })
   return doc
@@ -479,14 +492,14 @@ export async function generarPlanillaPdf(
  */
 export function nombrePlanillaPdf(
   grupos: PlanillaTecnico[],
-  ciudad: string,
+  alcance: Pick<OpcionesPdf, 'ciudad' | 'consolidadoDistrito'>,
   timestamp: string = marcaDeTiempo(),
 ): string {
   if (grupos.length === 1) {
     return `PD-${slugificar(grupos[0].tecnico.nombre)}-${timestamp}.pdf`
   }
-  if (ciudad === 'Consolidado Regional') {
-    return `PD-consolidado-regional-${timestamp}.pdf`
+  if (alcance.consolidadoDistrito) {
+    return `PD-consolidado-${slugificar(alcance.consolidadoDistrito)}-${timestamp}.pdf`
   }
-  return `PD-consolidado-${slugificar(ciudad)}-${timestamp}.pdf`
+  return `PD-consolidado-${slugificar(alcance.ciudad)}-${timestamp}.pdf`
 }

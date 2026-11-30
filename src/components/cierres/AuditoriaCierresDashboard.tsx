@@ -49,6 +49,17 @@ function convertirAServicios(nuevos: ServicioNuevo[], prefijo: string): Servicio
   }))
 }
 
+/** "Corte anterior: X del distrito (Cali Sur) · ⚠️ N ignoradas" (formato del intake). */
+function lineaCorte(
+  etiqueta: string,
+  delDistrito: number,
+  ignoradas: number,
+  nombreDistrito: string,
+): string {
+  const base = `${etiqueta}: ${delDistrito} del distrito (${nombreDistrito})`
+  return ignoradas > 0 ? `${base} · ⚠️ ${ignoradas} ignoradas de otras ciudades` : base
+}
+
 /** Dropzone oscura compacta para subir el Excel de un corte. */
 function Dropzone({
   archivo,
@@ -137,7 +148,7 @@ export function AuditoriaCierresDashboard({
   onFechaCorteActual,
 }: AuditoriaCierresDashboardProps) {
   // La auditoría se guarda en el distrito activo (la última se lee por distrito).
-  const { distritoId } = useDistrito()
+  const { distritoId, distrito } = useDistrito()
   const [archivoAyer, setArchivoAyer] = useState<File | null>(null)
   const [usarDespachoActivo, setUsarDespachoActivo] = useState(true)
   const [archivoHoy, setArchivoHoy] = useState<File | null>(null)
@@ -165,21 +176,40 @@ export function AuditoriaCierresDashboard({
     try {
       const { parseServiciosExcel } = await import('../../services/excelParser')
 
-      const ayerNuevos = await parseServiciosExcel(archivoAyer)
-      const ayerServicios = convertirAServicios(ayerNuevos, 'ayer')
+      // Cada corte se confina al distrito activo; las filas de otros distritos
+      // se cuentan y se informan, igual que en el intake.
+      const ayer = await parseServiciosExcel(archivoAyer, distritoId)
+      const hoy = usarDespachoActivo ? null : await parseServiciosExcel(archivoHoy as File, distritoId)
 
+      const resumenCortes = [
+        lineaCorte('Corte anterior', ayer.servicios.length, ayer.ignoradas, distrito.nombre),
+        hoy ? lineaCorte('Corte actual', hoy.servicios.length, hoy.ignoradas, distrito.nombre) : null,
+      ].filter((l): l is string => l !== null)
+
+      // Un corte sin órdenes del distrito no se audita: el resultado sería
+      // vacío sin explicación (p. ej. un reporte del Eje cargado en Cali Sur).
+      if (ayer.servicios.length === 0 || (hoy && hoy.servicios.length === 0)) {
+        notificar(
+          `No se auditó: un corte no trae órdenes de ${distrito.nombre}.\n${resumenCortes.join('\n')}\nNo se modificó nada.`,
+          'error',
+        )
+        return
+      }
+
+      const ayerServicios = convertirAServicios(ayer.servicios, 'ayer')
       let hoyServicios: Servicio[]
-      if (usarDespachoActivo) {
+      if (hoy) {
+        hoyServicios = convertirAServicios(hoy.servicios, 'hoy')
+        onCorteHoyNombre(archivoHoy?.name ?? '')
+      } else {
         hoyServicios = serviciosActivos
         onCorteHoyNombre('Despacho activo')
-      } else {
-        const hoyNuevos = await parseServiciosExcel(archivoHoy as File)
-        hoyServicios = convertirAServicios(hoyNuevos, 'hoy')
-        onCorteHoyNombre(archivoHoy?.name ?? '')
       }
       onCorteAyerNombre(archivoAyer.name)
 
-      const res = calcularCierres(ayerServicios, hoyServicios, reglas)
+      const res = calcularCierres(ayerServicios, hoyServicios, reglas, distritoId)
+      const huboIgnoradas = ayer.ignoradas > 0 || (hoy?.ignoradas ?? 0) > 0
+      const detalleCortes = huboIgnoradas ? `\n${resumenCortes.join('\n')}` : ''
 
       // Fechas de corte: extrae la del nombre del archivo anterior (Sigma).
       const fechaAnterior = extraerFechaDeNombreSigma(archivoAyer.name)
@@ -206,12 +236,12 @@ export function AuditoriaCierresDashboard({
           total_nuevos: res.nuevos.length,
           datos_resultado: res,
         })
-        notificar('Auditoría calculada y sincronizada en la nube.', 'success')
+        notificar(`Auditoría calculada y sincronizada en la nube.${detalleCortes}`, 'success')
       } catch (error) {
         notificar(
           `Auditoría calculada, pero no se pudo sincronizar en la nube: ${
             error instanceof Error ? error.message : 'error desconocido'
-          }.`,
+          }.${detalleCortes}`,
           'error',
         )
       }

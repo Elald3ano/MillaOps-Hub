@@ -1,6 +1,10 @@
 import { aplicarMatrizAsignacion } from './assignmentEngine'
-import { ciudadCanonica, esSucursalAutorizada } from '../lib/zonasPermitidas'
-import { limpiarTexto } from '../lib/normalizer'
+import {
+  canonicaEnDistrito,
+  claveCiudadEnDistrito,
+  esCiudadDeDistrito,
+} from '../config/distritos'
+import type { DistritoId } from '../config/distritos'
 import { esServicioLiviano } from '../lib/tiposServicio'
 import type { ReglaConTecnico, Servicio } from '../types'
 
@@ -37,17 +41,19 @@ export interface ResultadoCierres {
  *   · Cerrados = Ayer \ Hoy (ya no aparecen en el corte actual).
  *   · Nuevos   = Hoy \ Ayer (ingresaron entre cortes).
  *
- * Ambos conjuntos se filtran por la lista blanca de sucursales (Invariante #2)
+ * Ambos conjuntos se filtran por las sucursales del distrito (Invariante #2)
  * y se les asigna técnico con la matriz actual para que sean comparables.
+ * La agrupación por ciudad usa la clave canónica del distrito.
  */
 export function calcularCierres(
   serviciosAyer: Servicio[],
   serviciosHoy: Servicio[],
   reglas: ReglaConTecnico[],
+  distrito: DistritoId,
 ): ResultadoCierres {
-  // 1. Lista blanca de jurisdicción (Invariante #2).
-  const ayerFiltrados = serviciosAyer.filter((s) => esSucursalAutorizada(s.ciudad))
-  const hoyFiltrados = serviciosHoy.filter((s) => esSucursalAutorizada(s.ciudad))
+  // 1. Jurisdicción del distrito (Invariante #2).
+  const ayerFiltrados = serviciosAyer.filter((s) => esCiudadDeDistrito(s.ciudad, distrito))
+  const hoyFiltrados = serviciosHoy.filter((s) => esCiudadDeDistrito(s.ciudad, distrito))
 
   // 2. Asignación de técnicos con la matriz actual.
   const ayerAsignados = aplicarMatrizAsignacion(ayerFiltrados, reglas)
@@ -109,11 +115,11 @@ export function calcularCierres(
 
   const metricasPorTecnico = [...porTecnico.values()].sort((a, b) => b.cerradas - a.cerradas)
 
-  // 7. Balance por ciudad (Invariante #1: limpiarTexto en la agrupación).
+  // 7. Balance por ciudad (Invariante #1: clave canónica del distrito).
   const porCiudad = new Map<string, BalanceCiudad>()
   const acumular = (servicio: Servicio, campo: 'cerradas' | 'nuevas') => {
-    const canonica = ciudadCanonica(servicio.ciudad) || servicio.ciudad
-    const clave = limpiarTexto(canonica)
+    const canonica = canonicaEnDistrito(servicio.ciudad, distrito) || servicio.ciudad
+    const clave = claveCiudadEnDistrito(servicio.ciudad, distrito)
     let b = porCiudad.get(clave)
     if (!b) {
       b = { ciudad: canonica, cerradas: 0, nuevas: 0, neto: 0 }
