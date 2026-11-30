@@ -23,6 +23,7 @@ export type Database = {
           rol: string | null
           placa: string | null
           patrulla_id: string | null
+          distrito: string
         }
         Insert: {
           id?: string
@@ -34,6 +35,7 @@ export type Database = {
           rol?: string | null
           placa?: string | null
           patrulla_id?: string | null
+          distrito?: string
         }
         Update: {
           id?: string
@@ -45,6 +47,7 @@ export type Database = {
           rol?: string | null
           placa?: string | null
           patrulla_id?: string | null
+          distrito?: string
         }
         Relationships: []
       }
@@ -125,6 +128,7 @@ export type Database = {
           es_linea_base: boolean
           total_servicios: number
           created_at: string
+          distrito: string
         }
         Insert: {
           id?: string
@@ -133,6 +137,7 @@ export type Database = {
           es_linea_base?: boolean
           total_servicios?: number
           created_at?: string
+          distrito?: string
         }
         Update: {
           id?: string
@@ -141,6 +146,7 @@ export type Database = {
           es_linea_base?: boolean
           total_servicios?: number
           created_at?: string
+          distrito?: string
         }
         Relationships: []
       }

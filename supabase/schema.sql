@@ -28,6 +28,9 @@ CREATE TABLE IF NOT EXISTS tecnicos (
   rol         TEXT,
   placa       TEXT,
   patrulla_id UUID,
+  -- Distrito al que pertenece el técnico (sin CHECK: los valores viven en
+  -- src/config/distritos.ts). Ver migration_distrito.sql.
+  distrito    TEXT NOT NULL DEFAULT 'cali_sur',
   CONSTRAINT chk_tecnicos_rol
     CHECK (rol IS NULL OR rol IN ('operador', 'patrulla')),
   CONSTRAINT fk_tecnicos_patrulla
@@ -55,7 +58,9 @@ CREATE TABLE IF NOT EXISTS lotes_carga (
   fecha_corte     TIMESTAMPTZ NOT NULL,
   es_linea_base   BOOLEAN NOT NULL DEFAULT FALSE,
   total_servicios INTEGER NOT NULL DEFAULT 0,
-  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  -- Distrito del despacho (sin CHECK). Ver migration_distrito.sql.
+  distrito        TEXT NOT NULL DEFAULT 'cali_sur'
 );
 
 -- Servicios (órdenes) importadas por lote
@@ -83,9 +88,11 @@ CREATE TABLE IF NOT EXISTS servicios (
 -- 2. CONSTRAINTS DE NEGOCIO CRÍTICOS
 -- ---------------------------------------------------------------------
 
--- Índice único parcial: solo puede existir un lote con es_linea_base = TRUE
-CREATE UNIQUE INDEX IF NOT EXISTS idx_unico_lote_linea_base
-  ON lotes_carga (es_linea_base)
+-- Índice único parcial: solo puede existir una línea base por distrito.
+-- Reemplaza al índice global `idx_unico_lote_linea_base` (ver migration_distrito.sql).
+DROP INDEX IF EXISTS idx_unico_lote_linea_base;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_unico_lote_linea_base_distrito
+  ON lotes_carga (distrito)
   WHERE es_linea_base = TRUE;
 
 -- ---------------------------------------------------------------------
