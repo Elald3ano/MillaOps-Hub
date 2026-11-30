@@ -10,7 +10,7 @@ import {
   UserPlus,
   UserRound,
 } from 'lucide-react'
-import { limpiarTexto } from '../../lib/normalizer'
+import { claveBarrioEnDistrito, claveCiudadEnDistrito } from '../../config/distritos'
 import { cn } from '../../lib/utils'
 import { Modal } from '../Modal'
 import { crearTecnico, importarMatrizDesdeExcel } from '../../services/supabaseService'
@@ -117,19 +117,20 @@ export function DirectorioTecnicos({
 
     for (const regla of reglas) {
       if (!regla.barrio) continue
-      const claveBarrio = `${limpiarTexto(regla.ciudad)}|${limpiarTexto(regla.barrio)}`
+      // Claves canónicas (Invariante #1): "Toro|JAMD-01 X" y "Toro Valle|X" cuentan una vez.
+      const claveBarrio = claveBarrioEnDistrito(regla.ciudad, regla.barrio, distritoId)
 
       const setBarrios = barrios.get(regla.tecnico_id) ?? new Set<string>()
       setBarrios.add(claveBarrio)
       barrios.set(regla.tecnico_id, setBarrios)
 
       const setCiudades = ciudades.get(regla.tecnico_id) ?? new Set<string>()
-      setCiudades.add(limpiarTexto(regla.ciudad))
+      setCiudades.add(claveCiudadEnDistrito(regla.ciudad, distritoId))
       ciudades.set(regla.tecnico_id, setCiudades)
     }
 
     return { barrios, ciudades }
-  }, [reglas])
+  }, [reglas, distritoId])
 
   // Conteo de operadores por patrulla + nombres para resolver la patrulla de un operador.
   const resumenPatrullas = useMemo(() => {

@@ -28,7 +28,9 @@ import {
 } from '../../services/supabaseService'
 import { barriosSemilla } from '../../lib/catalogoBarrios'
 import { limpiarBarrio, limpiarPrefijoNodo, limpiarTexto } from '../../lib/normalizer'
-import { ciudadCanonica } from '../../lib/zonasPermitidas'
+import { canonicaEnDistrito, claveBarrioEnDistrito, sucursalesDe } from '../../config/distritos'
+import type { DistritoId } from '../../config/distritos'
+import { useDistrito } from '../../hooks/useDistrito'
 import { cn } from '../../lib/utils'
 import type { ReglaConTecnico, Servicio, Tecnico } from '../../types'
 import type { ToastVariant } from '../ToastContainer'
@@ -75,12 +77,13 @@ function derivarConfigs(
   reglas: ReglaConTecnico[],
   tecnicoId: string,
   barriosPorCiudad: Map<string, Map<string, string>>,
+  distritoId: DistritoId,
 ): Record<string, ConfigLocal> {
   const resultado: Record<string, ConfigLocal> = {}
 
   for (const r of reglas) {
     if (r.tecnico_id !== tecnicoId || !r.barrio) continue
-    const canonica = ciudadCanonica(r.ciudad)
+    const canonica = canonicaEnDistrito(r.ciudad, distritoId)
     if (!canonica) continue
     const ciudadKey = limpiarTexto(canonica)
     const barrioKey = limpiarBarrio(r.barrio)
@@ -144,6 +147,8 @@ export function DetalleTecnicoTerritorio({
   onCambio,
   onActualizado,
 }: DetalleTecnicoTerritorioProps) {
+  // Todas las ciudades se resuelven a su canónica DENTRO del distrito activo.
+  const { distritoId } = useDistrito()
   const [modalCiudades, setModalCiudades] = useState(false)
   const [busquedaCiudad, setBusquedaCiudad] = useState('')
   const [guardandoCiudades, setGuardandoCiudades] = useState(false)
@@ -206,11 +211,10 @@ export function DetalleTecnicoTerritorio({
     const claves = new Set<string>()
     for (const r of reglas) {
       if (r.tecnico_id !== tecnico.id || !r.barrio) continue
-      const ciudad = ciudadCanonica(r.ciudad) || r.ciudad
-      claves.add(`${limpiarTexto(ciudad)}|${limpiarBarrio(r.barrio)}`)
+      claves.add(claveBarrioEnDistrito(r.ciudad, r.barrio, distritoId))
     }
     return claves.size
-  }, [reglas, tecnico.id])
+  }, [reglas, tecnico.id, distritoId])
 
   // Reglas legacy por servicio específico (antigua cuadrilla flotante) por
   // ciudad canónica: se avisan y se reemplazan al guardar la cuadrilla.
@@ -218,26 +222,26 @@ export function DetalleTecnicoTerritorio({
     const mapa = new Map<string, number>()
     for (const r of reglas) {
       if (r.tecnico_id !== tecnico.id || !r.tipo_servicio) continue
-      const canonica = ciudadCanonica(r.ciudad)
+      const canonica = canonicaEnDistrito(r.ciudad, distritoId)
       if (canonica) mapa.set(canonica, (mapa.get(canonica) ?? 0) + 1)
     }
     return mapa
-  }, [reglas, tecnico.id])
+  }, [reglas, tecnico.id, distritoId])
 
-
-  // Todas las ciudades conocidas (reglas + servicios + ciudades activas del
-  // técnico), en forma canónica.
+  // Todas las ciudades seleccionables, en forma canónica: las sucursales del
+  // distrito (aunque aún no tengan datos) + las vistas en reglas, servicios y
+  // ciudades activas que resuelvan al distrito.
   const todasLasCiudades = useMemo(() => {
-    const set = new Set<string>()
+    const set = new Set<string>(sucursalesDe(distritoId))
     const agregar = (ciudad: string) => {
-      const canonica = ciudadCanonica(ciudad)
+      const canonica = canonicaEnDistrito(ciudad, distritoId)
       if (canonica) set.add(canonica)
     }
     for (const r of reglas) agregar(r.ciudad)
     for (const s of servicios) agregar(s.ciudad)
     for (const c of ciudadesActivas) agregar(c)
     return [...set].sort((a, b) => a.localeCompare(b))
-  }, [reglas, servicios, ciudadesActivas])
+  }, [reglas, servicios, ciudadesActivas, distritoId])
 
   // Catálogo maestro persistente (se carga una vez al abrir la ficha). Garantiza
   // que un barrio desasignado siga apareciendo como chip disponible.
@@ -264,7 +268,7 @@ export function DetalleTecnicoTerritorio({
       // Canonicaliza la ciudad (Invariante #2) para que alias como "Toro"
       // o "La Union" se unifiquen con "Toro Valle"/"La Union Valle" y los
       // barrios de reglas y órdenes converjan en una única pestaña.
-      const canonica = ciudadCanonica(ciudad)
+      const canonica = canonicaEnDistrito(ciudad, distritoId)
       const ck = limpiarTexto(canonica)
       const bk = limpiarBarrio(barrio)
       if (!ck || !bk) return
@@ -291,8 +295,7 @@ export function DetalleTecnicoTerritorio({
       }
     }
     // Cold start: barrios oficiales de la ciudad aunque no haya datos aún.
-    for (const ciudad of todasLasCiudades) {
-      const canonica = ciudadCanonica(ciudad)
+    for (const canonica of todasLasCiudades) {
       const ck = limpiarTexto(canonica)
       if (!ck) continue
       let inner = mapa.get(ck)
@@ -305,30 +308,32 @@ export function DetalleTecnicoTerritorio({
       }
     }
     return mapa
-  }, [reglas, servicios, todasLasCiudades, catalogoBarrios])
+  }, [reglas, servicios, todasLasCiudades, catalogoBarrios, distritoId])
 
   // Dueño general actual por barrio (reglas P2 de OTROS técnicos), para avisar.
+  // Clave canónica `${limpiarTexto(canónica)}|${limpiarBarrio(barrio)}`: una
+  // regla guardada como "Toro|X" avisa al editar "Toro Valle|X".
   const duenoGeneralAjeno = useMemo(() => {
     const mapa = new Map<string, string>()
     for (const r of reglas) {
       if (!r.barrio || r.tipo_servicio) continue
       if (r.tecnico_id === tecnico.id) continue
-      const clave = `${limpiarTexto(r.ciudad)}|${limpiarBarrio(r.barrio)}`
+      const clave = claveBarrioEnDistrito(r.ciudad, r.barrio, distritoId)
       if (!mapa.has(clave)) mapa.set(clave, r.tecnico.nombre)
     }
     return mapa
-  }, [reglas, tecnico.id])
+  }, [reglas, tecnico.id, distritoId])
 
   // Configuración editable por ciudad (inicializada desde las reglas).
   const [configs, setConfigs] = useState<Record<string, ConfigLocal>>(() =>
-    derivarConfigs(reglas, tecnico.id, barriosPorCiudad),
+    derivarConfigs(reglas, tecnico.id, barriosPorCiudad, distritoId),
   )
 
   // Ciudades activas locales (fallback: ciudades donde tiene reglas).
   const [ciudadesActivasLocales, setCiudadesActivasLocales] = useState<Set<string>>(() => {
     const activas = new Set<string>()
     for (const c of ciudadesActivas) {
-      const canonica = ciudadCanonica(c)
+      const canonica = canonicaEnDistrito(c, distritoId)
       if (canonica) activas.add(canonica)
     }
     if (activas.size > 0) return activas
@@ -336,7 +341,7 @@ export function DetalleTecnicoTerritorio({
     const set = new Set<string>()
     for (const r of reglas) {
       if (r.tecnico_id === tecnico.id) {
-        const canonica = ciudadCanonica(r.ciudad)
+        const canonica = canonicaEnDistrito(r.ciudad, distritoId)
         if (canonica) set.add(canonica)
       }
     }

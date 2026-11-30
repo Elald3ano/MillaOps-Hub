@@ -11,7 +11,8 @@ import type { Servicio } from '../../types'
 import type { MetricaTecnicoCierre } from '../../services/reconciliationService'
 import { esServicioLiviano } from '../../lib/tiposServicio'
 import { limpiarTexto } from '../../lib/normalizer'
-import { ciudadCanonica } from '../../lib/zonasPermitidas'
+import { canonicaEnDistrito } from '../../config/distritos'
+import { useDistrito } from '../../hooks/useDistrito'
 import { cn } from '../../lib/utils'
 import { BarraProgreso, TarjetaAnalitica } from '../analitica/TarjetaAnalitica'
 
@@ -46,6 +47,7 @@ export function RankingCierres({
   tecnicoSeleccionadoId,
   onSeleccionarTecnico,
 }: RankingCierresProps) {
+  const { distritoId } = useDistrito()
   const [modoVista, setModoVista] = useState<ModoVista>('tecnicos')
 
   const nombrePorId = useMemo(
@@ -61,7 +63,7 @@ export function RankingCierres({
     const mapa = new Map<string, { ciudad: string; total: number; porTecnico: Map<string, TecnicoEnCiudad> }>()
     for (const s of cerrados) {
       if (!s.tecnico_id) continue
-      const canonica = ciudadCanonica(s.ciudad) || s.ciudad
+      const canonica = canonicaEnDistrito(s.ciudad, distritoId) || s.ciudad
       const clave = limpiarTexto(canonica)
       let c = mapa.get(clave)
       if (!c) {
@@ -89,7 +91,7 @@ export function RankingCierres({
         tecnicos: [...c.porTecnico.values()].sort((a, b) => b.cerradas - a.cerradas),
       }))
       .sort((a, b) => b.total - a.total)
-  }, [cerrados, nombrePorId])
+  }, [cerrados, nombrePorId, distritoId])
 
   const [sucursalExpandida, setSucursalExpandida] = useState<string | null>(
     () => porCiudad[0]?.clave ?? null,

@@ -1,4 +1,4 @@
-import { limpiarPrefijoOperacion, limpiarTexto } from '../lib/normalizer'
+import { limpiarBarrio, limpiarPrefijoOperacion, limpiarTexto } from '../lib/normalizer'
 
 /**
  * Registro central de distritos (fuente única de jurisdicción).
@@ -238,6 +238,30 @@ export function esCiudadDeDistrito(
 export function canonicaGlobal(ciudad: string | null | undefined): string {
   if (!ciudad) return ''
   return INDICE_CIUDADES.get(claveCiudad(ciudad))?.canonica ?? ''
+}
+
+/**
+ * Clave canónica de ciudad dentro del distrito: `limpiarTexto(canónica)`.
+ * Si la ciudad no pertenece al distrito, cae a `limpiarTexto(ciudad)` para no
+ * fusionar ciudades ajenas con una del distrito.
+ */
+export function claveCiudadEnDistrito(
+  ciudad: string | null | undefined,
+  distritoId: DistritoId,
+): string {
+  return limpiarTexto(canonicaEnDistrito(ciudad, distritoId) || ciudad)
+}
+
+/**
+ * Clave territorial canónica `${limpiarTexto(canónica)}|${limpiarBarrio(barrio)}`:
+ * "Toro|JAMD-01 Centro" y "Toro Valle|Centro" son el mismo barrio.
+ */
+export function claveBarrioEnDistrito(
+  ciudad: string | null | undefined,
+  barrio: string | null | undefined,
+  distritoId: DistritoId,
+): string {
+  return `${claveCiudadEnDistrito(ciudad, distritoId)}|${limpiarBarrio(barrio)}`
 }
 
 /**

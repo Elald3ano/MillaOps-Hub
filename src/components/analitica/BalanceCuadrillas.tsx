@@ -15,7 +15,8 @@ import {
 import type { Servicio, Tecnico } from '../../types'
 import { esServicioLiviano } from '../../lib/tiposServicio'
 import { limpiarTexto } from '../../lib/normalizer'
-import { ciudadCanonica } from '../../lib/zonasPermitidas'
+import { canonicaEnDistrito } from '../../config/distritos'
+import { useDistrito } from '../../hooks/useDistrito'
 import { cn } from '../../lib/utils'
 import { BarraProgreso, TarjetaAnalitica } from './TarjetaAnalitica'
 
@@ -222,6 +223,8 @@ export function BalanceCuadrillas({
   onDeseleccionarTodosDeCiudad,
   onLimpiarSeleccion,
 }: BalanceCuadrillasProps) {
+  // Ciudades agrupadas por su canónica dentro del distrito activo.
+  const { distritoId } = useDistrito()
   const [modoVista, setModoVista] = useState<ModoVista>('sucursales')
   const [direccionOrden, setDireccionOrden] = useState<'desc' | 'asc'>('desc')
 
@@ -250,7 +253,7 @@ export function BalanceCuadrillas({
     >()
 
     for (const s of servicios) {
-      const canonica = ciudadCanonica(s.ciudad) || s.ciudad
+      const canonica = canonicaEnDistrito(s.ciudad, distritoId) || s.ciudad
       const clave = limpiarTexto(canonica)
       if (!clave) continue
       let ciudad = porCiudad.get(clave)
@@ -360,7 +363,7 @@ export function BalanceCuadrillas({
         }
       })
       .sort((a, b) => (a.total - b.total) * factor)
-  }, [servicios, tecnicosPorId, direccionOrden])
+  }, [servicios, tecnicosPorId, direccionOrden, distritoId])
 
   // Ranking jerárquico: patrullas (con sus operadores) y operadores sueltos.
   const { unidades, sinOrdenes } = useMemo(() => {
@@ -394,7 +397,7 @@ export function BalanceCuadrillas({
       else prev.pesados += 1
       if (s.ciudad) {
         prev.ciudades.add(s.ciudad)
-        const canonica = ciudadCanonica(s.ciudad) || s.ciudad
+        const canonica = canonicaEnDistrito(s.ciudad, distritoId) || s.ciudad
         prev.conteoCiudades.set(canonica, (prev.conteoCiudades.get(canonica) ?? 0) + 1)
       }
       acumulado.set(s.tecnico_id, prev)
@@ -534,7 +537,7 @@ export function BalanceCuadrillas({
       }))
 
     return { unidades, sinOrdenes }
-  }, [servicios, tecnicos, ciudadesActivas, tecnicosPorId, direccionOrden])
+  }, [servicios, tecnicos, ciudadesActivas, tecnicosPorId, direccionOrden, distritoId])
 
   /** Técnicos con carga: operadores sueltos + operadores dentro de patrullas. */
   const tecnicosConCarga = useMemo(() => {

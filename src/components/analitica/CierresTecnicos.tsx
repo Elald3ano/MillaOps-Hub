@@ -25,6 +25,8 @@ import type {
 } from '../../types'
 import type { ToastVariant } from '../ToastContainer'
 import { limpiarBarrio, limpiarTexto } from '../../lib/normalizer'
+import { claveBarrioEnDistrito } from '../../config/distritos'
+import { useDistrito } from '../../hooks/useDistrito'
 import { cn } from '../../lib/utils'
 import type { FilaCierrePdf } from './pdfCierres'
 
@@ -207,26 +209,29 @@ export function CierresTecnicos({
 
   const tecnicoPorId = useMemo(() => new Map(tecnicos.map((t) => [t.id, t])), [tecnicos])
 
+  // Claves canónicas del distrito activo: "Toro|X" (regla) cruza con "Toro Valle|X" (cierre).
+  const { distritoId } = useDistrito()
+
   /** Dueño territorial por barrio: P2 primero (carro), P1 como respaldo. */
   const duenosPorBarrio = useMemo(() => {
     const operadorPorClave = new Map<string, string>()
     for (const regla of reglas) {
       if (regla.prioridad !== 2 || !regla.barrio) continue
-      const clave = `${limpiarTexto(regla.ciudad)}|${limpiarBarrio(regla.barrio)}`
+      const clave = claveBarrioEnDistrito(regla.ciudad, regla.barrio, distritoId)
       if (!operadorPorClave.has(clave)) operadorPorClave.set(clave, regla.tecnico_id)
     }
     for (const regla of reglas) {
       if (regla.prioridad !== 1 || !regla.barrio) continue
-      const clave = `${limpiarTexto(regla.ciudad)}|${limpiarBarrio(regla.barrio)}`
+      const clave = claveBarrioEnDistrito(regla.ciudad, regla.barrio, distritoId)
       if (!operadorPorClave.has(clave)) operadorPorClave.set(clave, regla.tecnico_id)
     }
     return operadorPorClave
-  }, [reglas])
+  }, [reglas, distritoId])
 
   /** Filas enriquecidas: dueño del barrio + veredicto de auditoría. */
   const filas = useMemo<FilaCierre[]>(() => {
     return cierres.map((cierre) => {
-      const clave = `${limpiarTexto(cierre.ciudad)}|${limpiarBarrio(cierre.barrio)}`
+      const clave = claveBarrioEnDistrito(cierre.ciudad, cierre.barrio, distritoId)
       const operadorId = duenosPorBarrio.get(clave)
       const operador = operadorId ? tecnicoPorId.get(operadorId) : undefined
       const patrulla = operador?.patrulla_id ? tecnicoPorId.get(operador.patrulla_id) : undefined
@@ -259,7 +264,7 @@ export function CierresTecnicos({
         fechaMs: new Date(cierre.fecha_cierre).getTime(),
       }
     })
-  }, [cierres, duenosPorBarrio, tecnicoPorId])
+  }, [cierres, duenosPorBarrio, tecnicoPorId, distritoId])
 
   /** Fechas del paquete (para los presets Hoy/Ayer y el periodo del PDF). */
   const fechas = useMemo(() => {

@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { BarChart3, MapPin, Upload } from 'lucide-react'
 import type { Servicio, Tecnico } from '../../types'
 import type { ResultadoCierres } from '../../services/reconciliationService'
 import type { ToastVariant } from '../ToastContainer'
-import { ciudadCanonica, esSucursalAutorizada } from '../../lib/zonasPermitidas'
+import { canonicaEnDistrito, esCiudadDeDistrito } from '../../config/distritos'
 import { useDistrito } from '../../hooks/useDistrito'
 import { MultiSelectFilter, type MultiSelectOpcion } from '../MultiSelectFilter'
 import { Modal } from '../Modal'
@@ -53,10 +53,16 @@ export function AnaliticaDashboard({
   const [barrioExpandido, setBarrioExpandido] = useState<string | null>(null)
   const [modalCargaAbierto, setModalCargaAbierto] = useState(false)
 
-  // Invariante #2: todo responde al universo de las 29 sucursales autorizadas.
+  // Canónica de la ciudad dentro del distrito activo ('' si es ajena).
+  const ciudadCanonica = useCallback(
+    (ciudad: string | null | undefined) => canonicaEnDistrito(ciudad, distritoId),
+    [distritoId],
+  )
+
+  // Invariante #2: todo responde a las sucursales del distrito activo.
   const serviciosAutorizados = useMemo(
-    () => servicios.filter((s) => esSucursalAutorizada(s.ciudad)),
-    [servicios],
+    () => servicios.filter((s) => esCiudadDeDistrito(s.ciudad, distritoId)),
+    [servicios, distritoId],
   )
 
   // Opciones del multi-select de sucursales (canónicas, con conteo de órdenes).
@@ -70,14 +76,14 @@ export function AnaliticaDashboard({
     return [...conteo.entries()]
       .sort((a, b) => a[0].localeCompare(b[0]))
       .map(([ciudad, cantidad]) => ({ id: ciudad, label: ciudad, count: cantidad }))
-  }, [serviciosAutorizados])
+  }, [serviciosAutorizados, ciudadCanonica])
 
   const serviciosFiltrados = useMemo(() => {
     if (sucursalesSeleccionadas.length === 0) return serviciosAutorizados
     return serviciosAutorizados.filter((s) =>
       sucursalesSeleccionadas.includes(ciudadCanonica(s.ciudad)),
     )
-  }, [serviciosAutorizados, sucursalesSeleccionadas])
+  }, [serviciosAutorizados, sucursalesSeleccionadas, ciudadCanonica])
 
   // Resuelve los IDs seleccionados a objetos `Tecnico` (sintético para 'sin_asignar').
   const tecnicosSeleccionados = useMemo<Tecnico[]>(() => {
@@ -105,7 +111,7 @@ export function AnaliticaDashboard({
       }
       return set.has(s.tecnico_id)
     })
-  }, [serviciosFiltrados, tecnicosSeleccionadosIds, sinAsignarCiudad])
+  }, [serviciosFiltrados, tecnicosSeleccionadosIds, sinAsignarCiudad, ciudadCanonica])
 
   // Añade o remueve un técnico de la selección múltiple.
   // El confinamiento por ciudad SOLO altera qué checkboxes quedan marcados:
