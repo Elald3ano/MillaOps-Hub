@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { MouseEvent as ReactMouseEvent } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -42,12 +43,16 @@ interface CierresTecnicosProps {
   notificar: (mensaje: string, variant?: ToastVariant) => void
 }
 
-/** Foco activo del árbol izquierdo: filtra reactivamente la radiografía. */
+/**
+ * Foco activo del árbol izquierdo: filtra reactivamente la radiografía.
+ * `operadores` admite multiselección (Ctrl/Cmd + clic); nunca queda vacío:
+ * si se desmarca el último operador se vuelve a `global`.
+ */
 export type SeleccionActiva =
   | { tipo: 'global' }
   | { tipo: 'ciudad'; ciudad: string }
   | { tipo: 'patrulla'; patrullaId: string; nombre: string }
-  | { tipo: 'operador'; operadorId: string; nombre: string }
+  | { tipo: 'operadores'; operadorIds: ReadonlySet<string> }
 
 /** Nodo del árbol Ciudad → Patrulla → Operador. */
 interface NodoOperador {
@@ -339,11 +344,10 @@ export function CierresTecnicos({
           return seleccionActiva.patrullaId === SIN_ID
             ? !fila.patrulla
             : fila.patrulla?.id === seleccionActiva.patrullaId
-        case 'operador':
-          // Igual con "Sin dueño": filas cuyo barrio no tiene titular.
-          return seleccionActiva.operadorId === SIN_ID
-            ? !fila.operador
-            : fila.operador?.id === seleccionActiva.operadorId
+        case 'operadores':
+          // Unión de los operadores marcados. "Sin dueño" (SIN_ID) agrupa las
+          // filas cuyo barrio no tiene titular.
+          return seleccionActiva.operadorIds.has(fila.operador?.id ?? SIN_ID)
         default:
           return true
       }
@@ -483,13 +487,44 @@ export function CierresTecnicos({
     }
   }, [filas, coincideSeleccion])
 
+  /** Nombre completo por clave de operador (incluye "Sin dueño" → SIN_ID). */
+  const nombreOperadorPorClave = useMemo(() => {
+    const nombres = new Map<string, string>()
+    for (const fila of filas) {
+      const clave = fila.operador?.id ?? SIN_ID
+      if (!nombres.has(clave)) nombres.set(clave, fila.operador?.nombre ?? SIN_DUENO)
+    }
+    return nombres
+  }, [filas])
+
+  /** Nombres de los operadores marcados, en el orden en que se seleccionaron. */
+  const nombresOperadoresSeleccionados = useMemo(
+    () =>
+      seleccionActiva.tipo === 'operadores'
+        ? [...seleccionActiva.operadorIds].map(
+            (clave) => nombreOperadorPorClave.get(clave) ?? SIN_DUENO,
+          )
+        : [],
+    [seleccionActiva, nombreOperadorPorClave],
+  )
+
   const esGlobal = seleccionActiva.tipo === 'global'
-  const etiquetaFoco =
-    seleccionActiva.tipo === 'ciudad'
-      ? seleccionActiva.ciudad
-      : seleccionActiva.tipo === 'global'
-        ? null
-        : seleccionActiva.nombre
+  const etiquetaFoco = (() => {
+    switch (seleccionActiva.tipo) {
+      case 'global':
+        return null
+      case 'ciudad':
+        return seleccionActiva.ciudad
+      case 'patrulla':
+        return seleccionActiva.nombre
+      case 'operadores':
+        return nombresOperadoresSeleccionados.length === 1
+          ? nombresOperadoresSeleccionados[0]!
+          : `${nombresOperadoresSeleccionados.length} operadores seleccionados`
+      default:
+        return null
+    }
+  })()
 
   // Cierra los desplegables al hacer clic fuera.
   useEffect(() => {
@@ -573,13 +608,28 @@ export function CierresTecnicos({
     )
   }
 
-  const seleccionarOperador = (id: string | null, nombre: string) => {
+  /**
+   * Clic normal: selecciona solo ese operador (repetir sobre el único marcado
+   * vuelve a global). Ctrl/Cmd + clic: alterna el operador dentro del conjunto
+   * actual; al desmarcar el último se vuelve a global.
+   */
+  const seleccionarOperador = (id: string | null, e: ReactMouseEvent<HTMLButtonElement>) => {
     const clave = id ?? SIN_ID
-    setSeleccionActiva((prev) =>
-      prev.tipo === 'operador' && prev.operadorId === clave
-        ? { tipo: 'global' }
-        : { tipo: 'operador', operadorId: clave, nombre },
-    )
+    const multiple = e.ctrlKey || e.metaKey
+    setSeleccionActiva((prev) => {
+      const actuales = prev.tipo === 'operadores' ? prev.operadorIds : new Set<string>()
+
+      if (!multiple) {
+        return actuales.size === 1 && actuales.has(clave)
+          ? { tipo: 'global' }
+          : { tipo: 'operadores', operadorIds: new Set([clave]) }
+      }
+
+      const siguiente = new Set(actuales)
+      if (siguiente.has(clave)) siguiente.delete(clave)
+      else siguiente.add(clave)
+      return siguiente.size === 0 ? { tipo: 'global' } : { tipo: 'operadores', operadorIds: siguiente }
+    })
   }
 
   const volverAGlobal = () => setSeleccionActiva({ tipo: 'global' })
@@ -619,7 +669,10 @@ export function CierresTecnicos({
       const partes: string[] = []
       if (seleccionActiva.tipo === 'ciudad') partes.push(`Ciudad: ${seleccionActiva.ciudad}`)
       if (seleccionActiva.tipo === 'patrulla') partes.push(`Patrulla: ${seleccionActiva.nombre}`)
-      if (seleccionActiva.tipo === 'operador') partes.push(`Operador: ${seleccionActiva.nombre}`)
+      if (seleccionActiva.tipo === 'operadores') {
+        const etiqueta = nombresOperadoresSeleccionados.length === 1 ? 'Operador' : 'Operadores'
+        partes.push(`${etiqueta}: ${nombresOperadoresSeleccionados.join(', ')}`)
+      }
       const etiquetasFecha: Record<FiltroFecha, string> = {
         semana: 'Toda la semana',
         hoy: `Hoy (${fechaMaxima ?? 'sin datos'})`,
@@ -659,6 +712,7 @@ export function CierresTecnicos({
   }, [
     filasFiltradas,
     seleccionActiva,
+    nombresOperadoresSeleccionados,
     filtroFecha,
     fechaEspecifica,
     fechaMaxima,
@@ -687,6 +741,7 @@ export function CierresTecnicos({
               <p className="text-[11px] text-slate-500">
                 {totalesFoco.total} cierres en {arbol.length} ciudades
               </p>
+              <p className="text-[10px] text-slate-400">Ctrl/Cmd + clic: varios operadores</p>
             </div>
           </header>
 
@@ -768,15 +823,15 @@ export function CierresTecnicos({
                               {patrulla.operadores.map((operador) => {
                                 const claveOperador = operador.id ?? SIN_ID
                                 const operadorActivo =
-                                  seleccionActiva.tipo === 'operador' &&
-                                  seleccionActiva.operadorId === claveOperador
+                                  seleccionActiva.tipo === 'operadores' &&
+                                  seleccionActiva.operadorIds.has(claveOperador)
                                 return (
                                   <li key={`${patrulla.nombre}-${operador.nombre}`}>
                                     <button
                                       type="button"
-                                      onClick={() => seleccionarOperador(operador.id, operador.nombre)}
+                                      onClick={(e) => seleccionarOperador(operador.id, e)}
                                       aria-pressed={operadorActivo}
-                                      title={operador.nombre}
+                                      title={`${operador.nombre} · Ctrl/Cmd + clic para seleccionar varios`}
                                       className={cn(
                                         'flex w-full cursor-pointer items-center justify-between gap-1 rounded px-1.5 py-1 text-left text-[11px] transition',
                                         operadorActivo
