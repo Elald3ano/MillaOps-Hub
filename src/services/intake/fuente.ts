@@ -27,8 +27,30 @@ export interface LoteIntake {
   cerrados: ServicioNuevo[]
   instalaciones: ServicioNuevo[]
   cierresRecientes: CierreTecnico[]
-  /** Filas descartadas por pertenecer a ciudades de otro distrito o ajenas. */
+  /**
+   * Filas descartadas por ciudades no registradas o de otro distrito
+   * (anomalía: se informa con ⚠️). No incluye las excluidas por configuración.
+   */
   ignoradas: number
+  /** Filas de ciudades `excluidas` del distrito (p. ej. Villa Rica): se informan en línea neutra. */
+  excluidas: ExclusionesConfig
+}
+
+/** Filas omitidas por pertenecer a ciudades `excluidas` del distrito. */
+export interface ExclusionesConfig {
+  total: number
+  /** Nombres configurados de las ciudades excluidas presentes en el origen. */
+  ciudades: string[]
+}
+
+/**
+ * Línea neutra de exclusiones por configuración
+ * ("2176 excluidas por configuración: Villa Rica"), o `''` si no hubo.
+ */
+export function lineaExcluidas(excluidas: ExclusionesConfig): string {
+  return excluidas.total > 0
+    ? `${excluidas.total} excluidas por configuración: ${excluidas.ciudades.join(', ')}`
+    : ''
 }
 
 export interface FuenteIntake {

@@ -241,6 +241,20 @@ export function canonicaGlobal(ciudad: string | null | undefined): string {
 }
 
 /**
+ * Si la ciudad figura en `excluidas` del distrito (p. ej. "Villa Rica" en
+ * cali_sur), devuelve su nombre configurado; si no, `''`. Sirve para separar
+ * las exclusiones por configuración de las filas realmente ajenas.
+ */
+export function ciudadExcluidaEn(
+  ciudad: string | null | undefined,
+  distritoId: DistritoId,
+): string {
+  if (!ciudad) return ''
+  const clave = claveCiudad(ciudad)
+  return getDistrito(distritoId).excluidas.find((e) => claveCiudad(e) === clave) ?? ''
+}
+
+/**
  * Clave canónica de ciudad dentro del distrito: `limpiarTexto(canónica)`.
  * Si la ciudad no pertenece al distrito, cae a `limpiarTexto(ciudad)` para no
  * fusionar ciudades ajenas con una del distrito.

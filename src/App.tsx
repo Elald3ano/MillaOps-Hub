@@ -15,6 +15,7 @@ import { useDistrito } from './hooks/useDistrito'
 import { distritoConDatosHabilitados } from './config/faseIntake'
 import { isSupabaseConfigured } from './lib/supabase'
 import { ejecutarIntake, lineaResumenIntake } from './services/intake/ejecutarIntake'
+import { lineaExcluidas } from './services/intake/fuente'
 import { crearFuenteArchivoSigma } from './services/intake/fuenteArchivoSigma'
 import {
   actualizarCategoriaServicio,
@@ -339,14 +340,17 @@ function App() {
           ciudadFiltro,
         })
         const linea = lineaResumenIntake(resumen)
+        // Exclusiones por configuración (Villa Rica): línea neutra aparte, sin ⚠️.
+        const neutra = lineaExcluidas(resumen.excluidas)
+        const extra = neutra ? `\n${neutra}` : ''
 
         // El archivo no trae nada del distrito activo: no se tocó nada (ni la
         // base ni la memoria de la pantalla).
         if (resumen.despacho === 'vacio') {
           notificar(
             ciudadFiltro
-              ? `El archivo no trae órdenes de "${ciudadFiltro}" en ${resumen.nombreDistrito} (${resumen.ignoradas} ignoradas de otras ciudades). No se modificó nada.`
-              : `El archivo no trae órdenes de ${resumen.nombreDistrito}: 0 cargadas · ${resumen.ignoradas} ignoradas de otras ciudades. No se modificó nada.`,
+              ? `El archivo no trae órdenes de "${ciudadFiltro}" en ${resumen.nombreDistrito} (⚠️ ${resumen.ignoradas} ignoradas de otras ciudades). No se modificó nada.${extra}`
+              : `El archivo no trae órdenes de ${resumen.nombreDistrito}: 0 cargadas · ⚠️ ${resumen.ignoradas} ignoradas de otras ciudades. No se modificó nada.${extra}`,
             'error',
           )
           return false
@@ -374,25 +378,25 @@ function App() {
                 ? ` · ${resumen.omitidasPorCategoria} omitidas por categoría`
                 : ''
             notificar(
-              `${linea}. Despacho listo: ${resumen.despachadas} órdenes abiertas (${resumen.asignadas} asignadas) · ${resumen.cerrados.length} cerradas en auditoría${instalacionesTxt}${omitidasTxt}.`,
+              `${linea}. Despacho listo: ${resumen.despachadas} órdenes abiertas (${resumen.asignadas} asignadas) · ${resumen.cerrados.length} cerradas en auditoría${instalacionesTxt}${omitidasTxt}.${extra}`,
               'success',
             )
             return true
           }
           case 'sin_abiertas':
             notificar(
-              `${linea}. Sin órdenes abiertas: ${resumen.cerrados.length} cerradas · ${resumen.cierresRecientes.length} en la última semana${instalacionesTxt}. El despacho vigente se conserva.`,
+              `${linea}. Sin órdenes abiertas: ${resumen.cerrados.length} cerradas · ${resumen.cierresRecientes.length} en la última semana${instalacionesTxt}. El despacho vigente se conserva.${extra}`,
               'info',
             )
             return true
           case 'todo_excluido':
             notificar(
-              `${linea}. Las ${resumen.abiertas} órdenes abiertas pertenecen a categorías excluidas del despacho: el despacho vigente se conserva.`,
+              `${linea}. Las ${resumen.abiertas} órdenes abiertas pertenecen a categorías excluidas del despacho: el despacho vigente se conserva.${extra}`,
               'error',
             )
             return false
           case 'error':
-            notificar(`${linea}. ${resumen.errorDespacho ?? 'No se pudo cargar el despacho.'}`, 'error')
+            notificar(`${linea}. ${resumen.errorDespacho ?? 'No se pudo cargar el despacho.'}${extra}`, 'error')
             return false
           default:
             return false

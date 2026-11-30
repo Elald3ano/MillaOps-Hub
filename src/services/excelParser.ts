@@ -2,7 +2,8 @@ import { differenceInCalendarDays } from 'date-fns'
 import * as XLSX from 'xlsx'
 import type { CierreTecnico, FilaMatrizImport, ServicioNuevo } from '../types'
 import { limpiarTexto } from '../lib/normalizer'
-import { canonicaEnDistrito, esCiudadDeDistrito } from '../config/distritos'
+import { canonicaEnDistrito, ciudadExcluidaEn, esCiudadDeDistrito } from '../config/distritos'
+import type { ExclusionesConfig } from './intake/fuente'
 import type { DistritoId } from '../config/distritos'
 
 /** Distrito por defecto del parser: el operativo actual (comportamiento histórico). */
@@ -233,12 +234,12 @@ async function parseServiciosInterno(
   file: File,
   ciudadFiltro?: string,
   distrito: DistritoId = DISTRITO_POR_DEFECTO,
-): Promise<{ servicios: ServicioNuevo[]; descartadas: number }> {
+): Promise<{ servicios: ServicioNuevo[]; descartadas: number; excluidas: ExclusionesConfig }> {
   const buffer = await file.arrayBuffer()
   const workbook = XLSX.read(buffer, { type: 'array' })
 
   const hoja = seleccionarHoja(workbook)
-  if (!hoja) return { servicios: [], descartadas: 0 }
+  if (!hoja) return { servicios: [], descartadas: 0, excluidas: sinExclusiones() }
 
   const filas = XLSX.utils.sheet_to_json<unknown[]>(hoja, {
     header: 1,
@@ -247,7 +248,7 @@ async function parseServiciosInterno(
     blankrows: false,
   })
 
-  if (filas.length === 0) return { servicios: [], descartadas: 0 }
+  if (filas.length === 0) return { servicios: [], descartadas: 0, excluidas: sinExclusiones() }
 
   const encabezados = filas[0] ?? []
 
@@ -270,6 +271,8 @@ async function parseServiciosInterno(
 
   const servicios: ServicioNuevo[] = []
   let descartadas = 0
+  const excluidas = sinExclusiones()
+  const conteoExcluidas = new Map<string, number>()
 
   for (let i = 1; i < filas.length; i++) {
     const fila = filas[i] ?? []
@@ -291,8 +294,16 @@ async function parseServiciosInterno(
 
     // Lista blanca de jurisdicción del distrito: descarta órdenes de zonas
     // ajenas. Ignora el prefijo de operación ("Legon · ") y resuelve alias.
+    // Las excluidas por configuración (Villa Rica en cali_sur) se cuentan
+    // aparte: no son una anomalía del archivo.
     if (!esCiudadDeDistrito(ciudadCruda, distrito)) {
-      descartadas++
+      const excluida = ciudadExcluidaEn(ciudadCruda, distrito)
+      if (excluida) {
+        excluidas.total++
+        conteoExcluidas.set(excluida, (conteoExcluidas.get(excluida) ?? 0) + 1)
+      } else {
+        descartadas++
+      }
       continue
     }
 
@@ -333,7 +344,12 @@ async function parseServiciosInterno(
     })
   }
 
-  return { servicios, descartadas }
+  excluidas.ciudades = [...conteoExcluidas.keys()].sort((a, b) => a.localeCompare(b))
+  return { servicios, descartadas, excluidas }
+}
+
+function sinExclusiones(): ExclusionesConfig {
+  return { total: 0, ciudades: [] }
 }
 
 export interface ParseoSigma {
@@ -353,10 +369,12 @@ export interface ParseoSigma {
    */
   cierresRecientes: CierreTecnico[]
   /**
-   * Filas descartadas por jurisdicción: ciudades que no pertenecen al
-   * distrito (incluidas las excluidas explícitas, p. ej. Villa Rica).
+   * Filas descartadas por jurisdicción: ciudades no registradas o de otro
+   * distrito (anomalía: se muestra con ⚠️). NO incluye las excluidas.
    */
   ignoradas: number
+  /** Filas de ciudades `excluidas` del distrito (p. ej. Villa Rica): línea neutra. */
+  excluidas: ExclusionesConfig
 }
 
 /** Días de la ventana deslizante de cierres. */
@@ -458,7 +476,11 @@ export async function parseServiciosSigma(
   const { ciudadFiltro, tiposInstalaciones, tiposCierres, distrito } =
     typeof opciones === 'string' ? { ciudadFiltro: opciones } : opciones
 
-  const { servicios, descartadas } = await parseServiciosInterno(file, ciudadFiltro, distrito)
+  const { servicios, descartadas, excluidas } = await parseServiciosInterno(
+    file,
+    ciudadFiltro,
+    distrito,
+  )
 
   const abiertos: ServicioNuevo[] = []
   const cerrados: ServicioNuevo[] = []
@@ -500,18 +522,20 @@ export async function parseServiciosSigma(
   }))
 
   console.log(
-    `[Parser] Órdenes leídas de tu zona: ${servicios.length} | Descartadas de otras zonas: ${descartadas} | Abiertas: ${abiertos.length} | Cerradas: ${cerrados.length} | Instalaciones: ${instalaciones.length} | Cierres última semana: ${cierresRecientes.length}`,
+    `[Parser] Órdenes leídas de tu zona: ${servicios.length} | Descartadas de otras zonas: ${descartadas} | Excluidas por configuración: ${excluidas.total} | Abiertas: ${abiertos.length} | Cerradas: ${cerrados.length} | Instalaciones: ${instalaciones.length} | Cierres última semana: ${cierresRecientes.length}`,
   )
 
-  return { abiertos, cerrados, instalaciones, cierresRecientes, ignoradas: descartadas }
+  return { abiertos, cerrados, instalaciones, cierresRecientes, ignoradas: descartadas, excluidas }
 }
 
 /** Universo completo de un corte, confinado a un distrito. */
 export interface CorteDistrito {
   /** Órdenes del distrito (abiertas + cerradas + instalaciones). */
   servicios: ServicioNuevo[]
-  /** Filas de otras ciudades/distritos descartadas por la jurisdicción. */
+  /** Filas de ciudades no registradas o de otro distrito (anomalía, ⚠️). */
   ignoradas: number
+  /** Filas de ciudades `excluidas` del distrito (línea neutra). */
+  excluidas: ExclusionesConfig
 }
 
 /**
@@ -524,10 +548,11 @@ export async function parseServiciosExcel(
   file: File,
   distrito: DistritoId,
 ): Promise<CorteDistrito> {
-  const { abiertos, cerrados, instalaciones, ignoradas } = await parseServiciosSigma(file, {
-    distrito,
-  })
-  return { servicios: [...abiertos, ...cerrados, ...instalaciones], ignoradas }
+  const { abiertos, cerrados, instalaciones, ignoradas, excluidas } = await parseServiciosSigma(
+    file,
+    { distrito },
+  )
+  return { servicios: [...abiertos, ...cerrados, ...instalaciones], ignoradas, excluidas }
 }
 
 // ---- Parseo de la matriz de asignación (importación masiva) ----

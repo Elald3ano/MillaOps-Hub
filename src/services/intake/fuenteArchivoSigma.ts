@@ -21,6 +21,7 @@ export function crearFuenteArchivoSigma(file: File): FuenteIntake {
         instalaciones: resultado.instalaciones,
         cierresRecientes: resultado.cierresRecientes,
         ignoradas: resultado.ignoradas,
+        excluidas: resultado.excluidas,
       }
     },
   }

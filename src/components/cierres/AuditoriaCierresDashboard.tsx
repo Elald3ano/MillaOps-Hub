@@ -9,6 +9,7 @@ import {
 import { extraerFechaDeNombreSigma, formatearFechaHora } from '../../lib/dateParser'
 import { guardarAuditoriaCierres } from '../../services/supabaseService'
 import { useDistrito } from '../../hooks/useDistrito'
+import { lineaExcluidas } from '../../services/intake/fuente'
 import { cn } from '../../lib/utils'
 import { RankingCierres } from './RankingCierres'
 import { RadiografiaCierres } from './RadiografiaCierres'
@@ -183,8 +184,10 @@ export function AuditoriaCierresDashboard({
 
       const resumenCortes = [
         lineaCorte('Corte anterior', ayer.servicios.length, ayer.ignoradas, distrito.nombre),
-        hoy ? lineaCorte('Corte actual', hoy.servicios.length, hoy.ignoradas, distrito.nombre) : null,
-      ].filter((l): l is string => l !== null)
+        lineaExcluidas(ayer.excluidas),
+        hoy ? lineaCorte('Corte actual', hoy.servicios.length, hoy.ignoradas, distrito.nombre) : '',
+        hoy ? lineaExcluidas(hoy.excluidas) : '',
+      ].filter((l) => l !== '')
 
       // Un corte sin órdenes del distrito no se audita: el resultado sería
       // vacío sin explicación (p. ej. un reporte del Eje cargado en Cali Sur).
@@ -208,8 +211,10 @@ export function AuditoriaCierresDashboard({
       onCorteAyerNombre(archivoAyer.name)
 
       const res = calcularCierres(ayerServicios, hoyServicios, reglas, distritoId)
-      const huboIgnoradas = ayer.ignoradas > 0 || (hoy?.ignoradas ?? 0) > 0
-      const detalleCortes = huboIgnoradas ? `\n${resumenCortes.join('\n')}` : ''
+      // Se informa si hubo ignoradas (⚠️) o exclusiones por configuración (neutras).
+      const huboOmitidas =
+        ayer.ignoradas + ayer.excluidas.total + (hoy ? hoy.ignoradas + hoy.excluidas.total : 0) > 0
+      const detalleCortes = huboOmitidas ? `\n${resumenCortes.join('\n')}` : ''
 
       // Fechas de corte: extrae la del nombre del archivo anterior (Sigma).
       const fechaAnterior = extraerFechaDeNombreSigma(archivoAyer.name)

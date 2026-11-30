@@ -9,7 +9,7 @@ import {
 } from '../supabaseService'
 import type { ResultadoReemplazoDespacho, ResultadoReemplazoSilo } from '../supabaseService'
 import type { CierreTecnico, ReglaAsignacion, ServicioNuevo } from '../../types'
-import type { FuenteIntake } from './fuente'
+import type { ExclusionesConfig, FuenteIntake, LoteIntake } from './fuente'
 
 /** Persistencia que usa el intake (inyectable para pruebas o un backend futuro). */
 export interface PersistenciaIntake {
@@ -34,18 +34,56 @@ const PERSISTENCIA_SUPABASE: PersistenciaIntake = {
   reemplazarCierresRecientes,
 }
 
-export interface OpcionesIntake {
+/** Entradas del paso compartido (lectura + categorías + matriz), sin persistencia. */
+export interface OpcionesPreparacionIntake {
   fuente: FuenteIntake
   distrito: DistritoId
-  /** Nombre del lote de carga (p. ej. "<archivo> — 30 nov 2026 10:05"). */
-  nombreLote: string
   /** Claves de tipos mapeados a categorías con `activo_despacho = false`. */
   tiposNoDespachables: ReadonlySet<string>
   tiposInstalaciones: ReadonlySet<string>
   tiposCierres: ReadonlySet<string>
   reglas: ReglaAsignacion[]
   ciudadFiltro?: string
+}
+
+export interface OpcionesIntake extends OpcionesPreparacionIntake {
+  /** Nombre del lote de carga (p. ej. "<archivo> — 30 nov 2026 10:05"). */
+  nombreLote: string
   persistencia?: PersistenciaIntake
+}
+
+/** Resultado del paso compartido: lo leído y lo que iría al despacho. */
+interface IntakePreparado {
+  lote: LoteIntake
+  /** Órdenes del distrito aceptadas (abiertas + cerradas + instalaciones). */
+  cargadas: number
+  /** Abiertas despachables (fail-open), ya asignadas con la matriz. */
+  asignados: ServicioNuevo[]
+  omitidasPorCategoria: number
+}
+
+/**
+ * Paso compartido del intake (sin efectos en la base):
+ * fuente → filtro de categorías (fail-open: lo no mapeado entra) → matriz.
+ * Si la fuente no trae nada del distrito, no ejecuta la matriz.
+ */
+async function prepararIntake(opciones: OpcionesPreparacionIntake): Promise<IntakePreparado> {
+  const { fuente, distrito, tiposNoDespachables, tiposInstalaciones, tiposCierres, reglas, ciudadFiltro } =
+    opciones
+
+  const lote = await fuente.leer({ distrito, tiposInstalaciones, tiposCierres, ciudadFiltro })
+  const cargadas = lote.abiertos.length + lote.cerrados.length + lote.instalaciones.length
+  if (cargadas === 0) return { lote, cargadas, asignados: [], omitidasPorCategoria: 0 }
+
+  const despachables = lote.abiertos.filter(
+    (servicio) => !tiposNoDespachables.has(limpiarTexto(servicio.tipo_servicio)),
+  )
+  return {
+    lote,
+    cargadas,
+    asignados: aplicarMatrizAsignacion(despachables, reglas),
+    omitidasPorCategoria: lote.abiertos.length - despachables.length,
+  }
 }
 
 /**
@@ -63,8 +101,10 @@ export interface ResumenIntake {
   nombreDistrito: string
   /** Órdenes del distrito aceptadas (abiertas + cerradas + instalaciones). */
   cargadas: number
-  /** Filas de otras ciudades/distritos ignoradas por la jurisdicción. */
+  /** Filas de ciudades no registradas o de otro distrito (anomalía, ⚠️). */
   ignoradas: number
+  /** Filas de ciudades `excluidas` del distrito (p. ej. Villa Rica): línea neutra. */
+  excluidas: ExclusionesConfig
   abiertas: number
   /** Abiertas omitidas por categoría (fail-open: los tipos sin mapeo entran). */
   omitidasPorCategoria: number
@@ -96,26 +136,16 @@ function mensajeDeError(motivo: unknown): string {
  *   capa de servicio, así que protegen a cualquier llamador.
  */
 export async function ejecutarIntake(opciones: OpcionesIntake): Promise<ResumenIntake> {
-  const {
-    fuente,
-    distrito,
-    nombreLote,
-    tiposNoDespachables,
-    tiposInstalaciones,
-    tiposCierres,
-    reglas,
-    ciudadFiltro,
-    persistencia = PERSISTENCIA_SUPABASE,
-  } = opciones
+  const { distrito, nombreLote, persistencia = PERSISTENCIA_SUPABASE } = opciones
 
-  const lote = await fuente.leer({ distrito, tiposInstalaciones, tiposCierres, ciudadFiltro })
-  const cargadas = lote.abiertos.length + lote.cerrados.length + lote.instalaciones.length
+  const { lote, cargadas, asignados, omitidasPorCategoria } = await prepararIntake(opciones)
 
   const resumen: ResumenIntake = {
     distrito,
     nombreDistrito: getDistrito(distrito).nombre,
     cargadas,
     ignoradas: lote.ignoradas,
+    excluidas: lote.excluidas,
     abiertas: lote.abiertos.length,
     omitidasPorCategoria: 0,
     despacho: 'vacio',
@@ -131,17 +161,13 @@ export async function ejecutarIntake(opciones: OpcionesIntake): Promise<ResumenI
   if (cargadas === 0) return resumen
 
   // Despacho: solo abiertas despachables (fail-open: lo no mapeado entra).
-  const despachables = lote.abiertos.filter(
-    (servicio) => !tiposNoDespachables.has(limpiarTexto(servicio.tipo_servicio)),
-  )
-  resumen.omitidasPorCategoria = lote.abiertos.length - despachables.length
-  const asignados = aplicarMatrizAsignacion(despachables, reglas)
+  resumen.omitidasPorCategoria = omitidasPorCategoria
 
   let tareaDespacho: Promise<ResultadoReemplazoDespacho | null>
   if (lote.abiertos.length === 0) {
     resumen.despacho = 'sin_abiertas'
     tareaDespacho = Promise.resolve(null)
-  } else if (despachables.length === 0) {
+  } else if (asignados.length === 0) {
     resumen.despacho = 'todo_excluido'
     tareaDespacho = Promise.resolve(null)
   } else {
@@ -174,10 +200,95 @@ export async function ejecutarIntake(opciones: OpcionesIntake): Promise<ResumenI
   return resumen
 }
 
-/** Línea de resumen para el usuario: "✅ N cargadas para X · ⚠️ M ignoradas de otras ciudades". */
+/**
+ * Línea de resumen para el usuario: "✅ N cargadas para X · ⚠️ M ignoradas de
+ * otras ciudades". El ⚠️ es solo para ciudades no registradas o de otro
+ * distrito; las excluidas por configuración van en `lineaExcluidas` (neutra).
+ */
 export function lineaResumenIntake(resumen: ResumenIntake): string {
   const base = `✅ ${resumen.cargadas} cargadas para ${resumen.nombreDistrito}`
   return resumen.ignoradas > 0
     ? `${base} · ⚠️ ${resumen.ignoradas} ignoradas de otras ciudades`
     : base
+}
+
+// ---- Previsualización (sin escrituras) ----
+
+/** Conteo de la previsualización por ciudad canónica. */
+export interface PrevisualizacionCiudad {
+  ciudad: string
+  /** Abiertas despachables (tras el filtro de categorías, fail-open). */
+  abiertas: number
+  asignadas: number
+  sinAsignar: number
+}
+
+export interface PrevisualizacionIntake {
+  distrito: DistritoId
+  nombreDistrito: string
+  cargadas: number
+  ignoradas: number
+  excluidas: ExclusionesConfig
+  /** Abiertas del distrito antes del filtro de categorías. */
+  abiertas: number
+  omitidasPorCategoria: number
+  /** Por ciudad, de mayor a menor número de abiertas. */
+  porCiudad: PrevisualizacionCiudad[]
+  /** Tipos despachables sin categoría ("Sin Clasificar"), con su número de órdenes. */
+  sinClasificar: Array<{ tipo: string; ordenes: number }>
+}
+
+export interface OpcionesPrevisualizacion extends OpcionesPreparacionIntake {
+  /** Claves `limpiarTexto(tipo_solicitud)` mapeadas a alguna categoría. */
+  tiposClasificados: ReadonlySet<string>
+}
+
+/**
+ * Previsualiza un intake SIN ESCRIBIR NADA: no recibe persistencia, así que no
+ * puede tocar la base. Reutiliza el paso compartido de `ejecutarIntake` y
+ * devuelve, por ciudad, cuántas abiertas irían al despacho y cuántas quedarían
+ * sin asignar con las reglas actuales del distrito.
+ */
+export async function previsualizarIntake(
+  opciones: OpcionesPrevisualizacion,
+): Promise<PrevisualizacionIntake> {
+  const { lote, cargadas, asignados, omitidasPorCategoria } = await prepararIntake(opciones)
+
+  const porCiudad = new Map<string, PrevisualizacionCiudad>()
+  const sinClasificar = new Map<string, { tipo: string; ordenes: number }>()
+  for (const servicio of asignados) {
+    const fila = porCiudad.get(servicio.ciudad) ?? {
+      ciudad: servicio.ciudad,
+      abiertas: 0,
+      asignadas: 0,
+      sinAsignar: 0,
+    }
+    fila.abiertas++
+    if (servicio.tecnico_id) fila.asignadas++
+    else fila.sinAsignar++
+    porCiudad.set(servicio.ciudad, fila)
+
+    const clave = limpiarTexto(servicio.tipo_servicio)
+    if (clave && !opciones.tiposClasificados.has(clave)) {
+      const tipo = sinClasificar.get(clave) ?? { tipo: servicio.tipo_servicio, ordenes: 0 }
+      tipo.ordenes++
+      sinClasificar.set(clave, tipo)
+    }
+  }
+
+  return {
+    distrito: opciones.distrito,
+    nombreDistrito: getDistrito(opciones.distrito).nombre,
+    cargadas,
+    ignoradas: lote.ignoradas,
+    excluidas: lote.excluidas,
+    abiertas: lote.abiertos.length,
+    omitidasPorCategoria,
+    porCiudad: [...porCiudad.values()].sort(
+      (a, b) => b.abiertas - a.abiertas || a.ciudad.localeCompare(b.ciudad),
+    ),
+    sinClasificar: [...sinClasificar.values()].sort(
+      (a, b) => b.ordenes - a.ordenes || a.tipo.localeCompare(b.tipo),
+    ),
+  }
 }
