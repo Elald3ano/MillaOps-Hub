@@ -279,7 +279,11 @@ obligatorio** (`limpiarTexto(ciudad)|…`).
   servicio específico queda **sin asignar**, nunca absorbida por una regla genérica.
 - `calcularPrioridad()`: `1` (tres campos), `2` (ciudad+barrio), `3` (solo ciudad, ignorado).
 
-#### Coexistencia Jerárquica (General + Flotante)
+#### Coexistencia Jerárquica (General + Flotante) — ⚠️ legacy
+
+> **Retirado de la interfaz (30 nov 2026).** Ver invariante 3 (Células Territoriales): el Operador
+> de Zona es titular del 100% de los servicios de sus barrios. Lo siguiente describe el
+> comportamiento histórico que el motor conserva solo para reglas legacy.
 
 Un barrio convive entre **1 Técnico General (Carro)** (`prioridad = 2`, `tipo_servicio = NULL`) y
 **N Técnicos Flotantes (Moto)** (una regla `prioridad = 1` por `tipo_servicio`). La cascada P1 → P2
@@ -423,8 +427,9 @@ cuando hay >1. Exporta planilla conjunta por grupos.
 
 - `DirectorioTecnicos.tsx`: directorio maestro con búsqueda, pestañas de filtro e importación de
   matriz Excel (`importarMatrizDesdeExcel`).
-- `DetalleTecnicoTerritorio.tsx`: configurador de cuadrillas por ciudad (modalidad General/Flotante,
-  catálogo de 73 servicios, tablero de barrios con traspaso de P2).
+- `DetalleTecnicoTerritorio.tsx`: configurador de barrios por ciudad (cobertura total, tablero de
+  barrios con traspaso de titular) y botón **Eliminar Técnico** (`eliminarTecnico`: reglas →
+  ciudades → desvínculo de operadores → técnico). El selector de servicios específicos fue retirado.
 - Chips de barrios: se derivan de los datos vivos (reglas `reglas_asignacion` + `servicios`) y se
   complementan con la semilla estática de `src/lib/catalogoBarrios.ts` (`barriosSemilla`), de modo
   que una ciudad recién habilitada ya muestra barrios seleccionables en cold start. La semilla se
@@ -448,9 +453,18 @@ cuando hay >1. Exporta planilla conjunta por grupos.
    `esSucursalAutorizada` en `parseServiciosExcel` y `getServiciosActivos`. Ninguna zona ajena entra
    al despacho, a las métricas ni a los PDF.
 
-3. **Coexistencia Jerárquica: 1 Barrio = 1 General (P2) + N Flotantes (P1).**
-   El cruce evalúa **P1 → P2 → null**. Nunca reintroducir fallback por ciudad (P3) ni permitir más
-   de un dueño general por `(ciudad, barrio)` (índice `idx_regla_especialidad_unica`).
+3. **Células Territoriales.**
+   El modelo de cuadrillas flotantes por servicio específico queda **formalmente retirado de la
+   interfaz** (30 nov 2026).
+   - 🛵 **Operador de Zona (Moto):** titular absoluto del 100% de los servicios del barrio asignado
+     (regla `prioridad = 2`, `tipo_servicio = NULL`). Un barrio tiene un único titular por
+     `(ciudad, barrio)`.
+   - 🚛 **Patrulla de Zona (Carro):** célula de supervisión, escalera y apoyo pesado multiciudad. No
+     tiene reglas propias; su carga es la unión de los barrios de sus operadores (`patrulla_id`).
+
+   El cruce sigue evaluando **P1 → P2 → null** solo por retrocompatibilidad con reglas legacy
+   (`tipo_servicio != null`), que se convierten en cobertura total al guardar la cuadrilla del
+   técnico. La UI ya no crea reglas P1. Nunca reintroducir fallback por ciudad (P3).
 
 ---
 
@@ -461,7 +475,7 @@ src/
   App.tsx                              Orquestador: 3 pestañas, estados globales, flujos
   lib/
     normalizer.ts                      limpiarTexto / limpiarPrefijoNodo / limpiarBarrio (invariante #1)
-    zonasPermitidas.ts                 lista blanca 28 + aliases (invariante #2)
+    zonasPermitidas.ts                 lista blanca 29 + aliases (invariante #2)
     catalogoBarrios.ts                 semilla de barrios por ciudad (cold start territorial)
     sla.ts                             semáforo SLA (≤1 verde · 2 amarillo · ≥3 rojo)
     tiposServicio.ts                   catálogo oficial de 73 tipos + clasificación liviano/pesado

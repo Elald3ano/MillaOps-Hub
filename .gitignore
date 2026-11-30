@@ -19,6 +19,10 @@ dist-ssr
 .env.txt
 !.env.example
 
+# Reportes Sigma locales (contienen datos personales de clientes)
+servicios_*.csv
+servicios_*.xlsx
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
