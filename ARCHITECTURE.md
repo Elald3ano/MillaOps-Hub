@@ -6,11 +6,12 @@
 > Documento de referencia del estado **real** del software, generado por inspección directa del
 > código y verificación de la base de datos en Supabase.
 >
-> **Fecha de control:** 1 de noviembre de 2026 · **Cierre formal de Fase 2**
+> **Fecha de control:** 1 de noviembre de 2026 · **Cierre formal de Fase 2** ·
+> **Última revisión:** 30 de noviembre de 2026 (Fase 5, documentación del estado vigente)
 > **Stack:** React 19.3 · TypeScript ~6.0 · Vite 8.3 · Tailwind CSS v4.3 · Supabase JS 2.118
 
 Este dossier es la fuente de verdad para cualquier capa de negocio nueva. Toda lógica adicional
-debe respetar las **3 invariantes** descritas al final (sección 4).
+debe respetar las **5 invariantes** descritas al final (sección 4).
 
 ---
 
@@ -34,8 +35,9 @@ incrementales en `supabase/migration_*.sql`.
 | `rol`         | TEXT        | nullable · CHECK `(rol IS NULL OR rol IN ('operador','patrulla'))` |
 | `placa`       | TEXT        | nullable                                                    |
 | `patrulla_id` | UUID        | nullable · FK → `tecnicos(id)` **ON DELETE SET NULL** · CHECK `patrulla_id <> id` |
+| `distrito`    | TEXT        | NOT NULL DEFAULT `'cali_sur'` (`migration_distrito.sql`) · distrito al que pertenece el técnico |
 
-**9 columnas vivas en total.** Índices: `idx_tecnicos_nombre` (único, creado por el seed, garantiza
+**10 columnas vivas en total** (9 del esquema base más `distrito`). Índices: `idx_tecnicos_nombre` (único, creado por el seed, garantiza
 que `asegurarTecnicos` no duplique técnicos por nombre), `idx_tecnicos_rol` (clasificación de
 células) e `idx_tecnicos_patrulla_id` (carga por patrulla).
 
@@ -87,8 +89,10 @@ asignación los sigue tratando como dueños generales según sus reglas existent
 | `total_servicios`| INTEGER     | NOT NULL DEFAULT `0`                 |
 | `created_at`     | TIMESTAMPTZ | NOT NULL DEFAULT `now()`             |
 
-- Índice único parcial `idx_unico_lote_linea_base ON lotes_carga (es_linea_base) WHERE es_linea_base = TRUE`
-  — garantiza **un solo despacho activo** a la vez. `getServiciosActivos()` filtra `es_linea_base = TRUE`.
+- Columna `distrito TEXT NOT NULL DEFAULT 'cali_sur'` (`migration_distrito.sql`).
+- Índice único parcial `idx_unico_lote_linea_base_distrito ON lotes_carga (distrito) WHERE es_linea_base = TRUE`
+  — garantiza **un solo despacho activo por distrito**. Sustituyó al índice global
+  `idx_unico_lote_linea_base`. `getServiciosActivos(distrito)` filtra `es_linea_base = TRUE` y el distrito.
 
 #### `servicios` — Órdenes importadas por lote
 
@@ -152,9 +156,13 @@ la lee de forma defensiva: si la tabla no existe, devuelve `{}` y registra un `c
 | `activo_despacho` | BOOLEAN     | NOT NULL DEFAULT `TRUE`                |
 | `created_at`      | TIMESTAMPTZ | NOT NULL DEFAULT `now()`               |
 
-Seed vivo (4 filas): **Servicios Técnicos** (`activo_despacho = TRUE`, `#10b981`, 24 tipos),
-**Instalaciones y Traslados** (`FALSE`, `#3b82f6`, 18), **Desconexiones y Retiros** (`FALSE`,
-`#f59e0b`, 62) y **Excluidos / Administrativos** (`FALSE`, `#6b7280`, 22).
+> **Según la documentación previa; pendiente de verificar contra la base con el SELECT de
+> `supabase/seed_categorias.sql`.** No hay datos de esta tabla en el repositorio.
+
+Seed documentado (4 filas, no verificado): **Servicios Técnicos** (`activo_despacho = TRUE`,
+`#10b981`, 24 tipos despachables), **Instalaciones y Traslados** (`FALSE`, `#3b82f6`, 18),
+**Desconexiones y Retiros** (`FALSE`, `#f59e0b`, 62) y **Excluidos / Administrativos** (`FALSE`,
+`#6b7280`, 22).
 
 #### `mapeo_servicios` — Tipo de solicitud → categoría
 
@@ -164,7 +172,8 @@ Seed vivo (4 filas): **Servicios Técnicos** (`activo_despacho = TRUE`, `#10b981
 | `categoria_id`   | UUID        | NOT NULL · FK → `categorias_servicios(id)`           |
 | `updated_at`     | TIMESTAMPTZ | NOT NULL DEFAULT `now()`                             |
 
-126 filas sembradas. `actualizarCategoriaServicio()` hace `upsert` con
+126 filas documentadas (**según la documentación previa; pendiente de verificar contra la base con
+el SELECT de `supabase/seed_categorias.sql`**). `actualizarCategoriaServicio()` hace `upsert` con
 `{ onConflict: 'tipo_solicitud' }`, de modo que un tipo nuevo se mapea sin migración previa.
 
 #### Políticas RLS (Row Level Security)
@@ -186,8 +195,18 @@ restricciones de fila por rol.
 | `migration_distrito.sql`             | ✅ aplicada   | `tecnicos.distrito`, `lotes_carga.distrito`, `idx_unico_lote_linea_base_distrito` |
 | `migration_linea_base_atomica.sql`   | ✅ aplicada   | RPC `activar_linea_base` + `auditorias_cierres.distrito`     |
 | `migration_fase4_canonizar.sql`      | ✅ aplicada   | canoniza "Los Mangos - Cali" → Cali, borra duplicado Buenaventura y filas de Medellín |
+| `migration_catalogo_barrios.sql`     | sin registro  | tabla `catalogo_barrios (ciudad, barrio)` PK compuesta: catálogo maestro de barrios que nunca se borra |
+| `migration_recuperar_barrios_huerfanos.sql` | sin registro | rellena `catalogo_barrios` con los barrios de `reglas_asignacion` y `servicios`, y la semilla de Roldanillo y Poblado Valle. **Requiere** `migration_catalogo_barrios.sql` antes |
+| `migration_novedades_instalaciones.sql` | sin registro | tabla `novedades_instalaciones` (`orden_id` PK: una novedad vigente por orden; tipos de bloqueo con CHECK) |
+| `migration_servicios_instalaciones.sql` | sin registro | tabla `servicios_instalaciones`: reemplazo total en cada carga del silo de instalaciones |
+| `migration_servicios_cierres.sql`    | sin registro  | tabla `servicios_cierres` (incluye `fecha_cierre` y `tecnico_cierre`): ventana deslizante de 7 días |
 | `migration_tecnico_documento.sql`    | redundante    | columna `documento` ya presente en `schema.sql`              |
 | `migration_sigma_fields.sql`         | redundante    | columnas de cliente ya presentes en `schema.sql`             |
+
+> **"sin registro"** significa que el SQL está en el repositorio y su propósito está documentado en
+> su cabecera, pero el repositorio no registra si ya se ejecutó en Supabase. Confírmalo en el
+> editor antes de depender de ellas. No hay SQL en el repositorio para las categorías de servicios
+> (`categorias_servicios`, `mapeo_servicios`): ver `supabase/seed_categorias.sql`.
 
 Las columnas `documento`, `rol`, `placa` y `patrulla_id` de `tecnicos` **ya existen** en la base
 viva (verificado contra la tabla real), por lo que no requieren migración incremental.
@@ -199,8 +218,7 @@ viva (verificado contra la tabla real), por lo que no requieren migración incre
 ### 2.1 Filtro de Jurisdicción — `src/config/distritos.ts` (Fase 4)
 
 > `src/lib/zonasPermitidas.ts` (lista blanca fija en Cali) se **retiró** en la Fase 4. La
-> jurisdicción se lee del **distrito activo** en el registro central. La descripción completa
-> del registro y de los distritos queda para la documentación de la Fase 5.
+> jurisdicción se lee del **distrito activo** en el registro central.
 
 Cada distrito (`cali_sur`: 29 sucursales; `eje`: 29) declara `sucursales`, `aliases` y
 `excluidas` (Villa Rica en `cali_sur`). El registro valida al cargar que ninguna ciudad o alias
@@ -225,6 +243,21 @@ Cambios de la Fase 4:
 - **Previsualización:** `previsualizarIntake` (sin persistencia) en `DistritoEnPreparacion`
   muestra por ciudad las órdenes sin asignar de un distrito aún bloqueado en `faseIntake.ts`.
 
+**Distrito activo.** `SelectorDistrito` (cabecera de `App.tsx`) cambia el distrito a través de
+`DistritoProvider` (`src/context/DistritoProvider.tsx`). La elección se guarda en `localStorage`
+con la clave `millaops.distritoActivo`. Los distritos con carga habilitada se controlan desde
+`src/config/faseIntake.ts`; un distrito fuera de ese conjunto muestra `DistritoEnPreparacion`.
+No hay login ni roles de usuario: quien abre la app opera sobre el distrito que tiene seleccionado.
+
+**Protección de escrituras.** Las guardas de `supabaseService.ts` validan el distrito antes de
+escribir:
+- `ciudadCanonicaDelDistrito` lanza un error si la ciudad no está registrada o pertenece a otro
+  distrito.
+- `leerDistritoDeTecnico` y `validarPatrullaDelDistrito` impiden asignar un técnico o una
+  patrulla de otro distrito.
+- `importarMatrizDesdeExcel` es todo o nada: si una fila se rechaza, no se escribe ninguna.
+
+
 ### 2.2 Parser de Excel — `src/services/excelParser.ts`
 
 Lee el reporte Sigma (formato maestro unificado de **15 columnas**) y produce `ServicioNuevo[]`.
@@ -245,8 +278,10 @@ La columna `¿De dónde sale el técnico?` se ignora a propósito.
 | `Nueva`, `Pendiente`, vacío o desconocido | **abiertos** → despacho activo (Supabase) |
 | `Cerrada` / `Cerrado` | **cerrados** → solo memoria React (`serviciosCerrados`) |
 
-- Las órdenes **cerradas NO se persisten en Supabase**: viven solo en `serviciosCerrados` para no
-  consumir la cuota de 500 MB. Se pierden al recargar (la analítica es reactiva en cliente).
+- Las órdenes **cerradas completas NO se persisten en Supabase**: viven solo en `serviciosCerrados`
+  (memoria de React) para la Auditoría de Cierres, y se pierden al recargar.
+- Solo la ventana de **7 días** de cierres técnicos sí se persiste, en `servicios_cierres`
+  (`reemplazarCierresRecientes`; ver `migration_servicios_cierres.sql`).
 - `tecnico_sigma` es **informativo**: el motor de asignación territorial sigue calculando
   `tecnico_id` vía matriz P1/P2. Para las cerradas, la columna `Técnico` identifica quién liquidó.
 - El insert de `reemplazarServiciosActivos` construye explícitamente las columnas de la tabla y
@@ -323,8 +358,10 @@ usan `select` simple: el universo de técnicos es ~33 registros, muy por debajo 
 
 ### 2.6 Categorización de Servicios (Intake)
 
-Clasificación previa al motor de asignación, persistida en `categorias_servicios` (4 categorías) y
-`mapeo_servicios` (126 tipos de solicitud). El cruce se hace con `limpiarTexto(tipo_solicitud)`.
+Clasificación previa al motor de asignación, persistida en `categorias_servicios` (4 categorías,
+según la documentación previa; pendiente de verificar contra la base con el SELECT de
+`supabase/seed_categorias.sql`) y `mapeo_servicios` (126 tipos de solicitud, con la misma
+salvedad). El cruce se hace con `limpiarTexto(tipo_solicitud)`.
 
 #### Regla de Oro — Fail-Open
 
@@ -349,15 +386,37 @@ tipo para reasignar en caliente (`upsert` inmediato) y la alerta ámbar de tipos
 
 ---
 
+### 2.7 Capa de intake — `src/services/intake/`
+
+Contrato de la **entrada de datos** del Hub, en tres archivos:
+
+| Archivo | Responsabilidad |
+|---|---|
+| `fuente.ts` | Interfaz `FuenteIntake`, `ContextoIntake` (distrito activo y tipos de instalaciones y cierres), `LoteIntake` y `ExclusionesConfig`. |
+| `fuenteArchivoSigma.ts` | Implementación actual: lee el reporte de Sigma (.xlsx o .csv) y devuelve solo órdenes del distrito. |
+| `ejecutarIntake.ts` | Orquestador. `ejecutarIntake` persiste despacho, instalaciones y cierres. `previsualizarIntake` usa el mismo paso compartido, pero no escribe nada. |
+
+Flujo: fuente → clasificación por categorías con fail-open (§2.6) → matriz de asignación (§2.3) →
+persistencia por distrito. Una conexión directa a las bases principales sería otra implementación
+de `FuenteIntake`: el orquestador y la UI no cambian.
+
+---
+
 ## 3. Arquitectura Frontend (React 19 + Tailwind v4)
 
 ### 3.1 Árbol de componentes — `src/App.tsx`
 
-`App` es el orquestador único con **tres pestañas** (`VistaPrincipal`):
+`App` es el orquestador único con **cinco pestañas** (`VistaPrincipal`). Todas leen y escriben
+sobre el **distrito activo**:
 
 1. **Centro de Mando** (`'centro_mando'`, **pantalla inicial por defecto**) → `AnaliticaDashboard`.
-2. **Gestión Territorial** (`'territorio'`) → `DirectorioTecnicos` o `DetalleTecnicoTerritorio`.
-3. **Auditoría de Cierres** (`'cierres'`) → `AuditoriaCierresDashboard`.
+2. **Control de Instalaciones** (`'instalaciones'`) → `ControlInstalaciones`.
+3. **Cierres Técnicos** (`'cierres_tecnicos'`) → `CierresTecnicos` (ventana de 7 días).
+4. **Gestión Territorial** (`'territorio'`) → `GestionTerritorial`: directorio (`DirectorioTecnicos`),
+   detalle de un técnico (`DetalleTecnicoTerritorio`) y categorías de servicios.
+5. **Auditoría de Cierres** (`'cierres'`) → `AuditoriaCierresDashboard`.
+
+El PDF consolidado se titula **"Consolidado {distrito}"** (`PdfExportModal`, `pdfGenerator.ts`).
 
 El antiguo **"Despacho en Vivo"** (`ServiceTable` + `MetricCards`) fue **retirado definitivamente**:
 el Centro de Mando lo reemplaza como única vista operativa.
@@ -375,8 +434,8 @@ el Centro de Mando lo reemplaza como única vista operativa.
 
 Flujos principales:
 
-- **Ingesta** (`handleProcesar`): `parseServiciosExcel` (import diferido de `xlsx`) →
-  `aplicarMatrizAsignacion` → `reemplazarServiciosActivos` → `cargarDatos`.
+- **Ingesta** (`handleProcesar`): `ejecutarIntake` (capa de intake, §2.7; `xlsx` se carga de forma
+  diferida) → `aplicarMatrizAsignacion` → persistencia del distrito → recarga de datos.
 - **Sincronización** (`handleSincronizar`): `reasignarServiciosActivos()` re-aplica la matriz.
 - **Auditoría de cierres**: `calcularCierres()` compara dos cortes; se persiste en
   `auditorias_cierres` y se hidrata con `getUltimaAuditoriaCierres()`.
@@ -477,6 +536,16 @@ cuando hay >1. Exporta planilla conjunta por grupos.
    (`tipo_servicio != null`), que se convierten en cobertura total al guardar la cuadrilla del
    técnico. La UI ya no crea reglas P1. Nunca reintroducir fallback por ciudad (P3).
 
+4. **Línea base por distrito, atómica.** Cada distrito tiene como máximo una línea base (índice
+   único parcial `idx_unico_lote_linea_base_distrito`). La promoción la hace la función SQL
+   `activar_linea_base(p_distrito, p_lote)` (`migration_linea_base_atomica.sql`), en una sola
+   transacción. Solo se promueve un lote cuyo número de servicios coincide con `total_servicios`.
+
+5. **El motor de asignación no resuelve alias.** `aplicarMatrizAsignacion` compara claves ya
+   canónicas tal cual llegan y no conoce sucursales ni alias. Las ciudades se canonizan antes de
+   escribir (`canonicaGlobal`) y al leer por distrito (`canonicaEnDistrito`). Un alias sin
+   canonizar no encuentra su regla.
+
 ---
 
 ### Mapa de archivos clave
@@ -487,6 +556,9 @@ src/
   config/
     distritos.ts                       registro de distritos: jurisdicción y claves canónicas (invariante #2)
     faseIntake.ts                      distritos con carga de datos habilitada
+  context/
+    DistritoProvider.tsx               distrito activo + localStorage (millaops.distritoActivo)
+    distritoContext.ts                 contexto y clave de almacenamiento
   lib/
     normalizer.ts                      limpiarTexto / limpiarPrefijoNodo / limpiarBarrio (invariante #1)
     catalogoBarrios.ts                 semilla de barrios por ciudad (cold start territorial)
@@ -502,6 +574,10 @@ src/
     supabaseService.ts                 operaciones BD + asignarCuadrilla + leerTodasLasFilas + auditorías
     pdfGenerator.ts                    generarPlanillaPdf (jspdf diferido)
     reconciliationService.ts           calcularCierres (ResultadoCierres · BalanceCiudad.neto)
+    intake/
+      fuente.ts                        contrato FuenteIntake y tipos de entrada
+      fuenteArchivoSigma.ts            fuente actual: archivo Sigma (.xlsx/.csv)
+      ejecutarIntake.ts                orquestador: ejecutarIntake y previsualizarIntake
   components/
     MultiSelectFilter.tsx              combobox multi-selección con buscador
     PdfExportModal.tsx                 modal consolidado con filtro de ciudad
@@ -529,4 +605,10 @@ supabase/
   migration_distrito.sql               ✅ aplicada: columna distrito + línea base por distrito
   migration_linea_base_atomica.sql     ✅ aplicada: RPC activar_linea_base
   migration_fase4_canonizar.sql        ✅ aplicada: canonización de ciudades (Fase 4, paso 13)
+  migration_catalogo_barrios.sql       sin registro: tabla catalogo_barrios
+  migration_recuperar_barrios_huerfanos.sql  sin registro: rellena catalogo_barrios (requiere el anterior)
+  migration_novedades_instalaciones.sql      sin registro: tabla novedades_instalaciones
+  migration_servicios_instalaciones.sql      sin registro: tabla servicios_instalaciones (silo)
+  migration_servicios_cierres.sql            sin registro: tabla servicios_cierres (ventana de 7 días)
+  seed_categorias.sql                  plantilla: categorias_servicios y mapeo_servicios (datos desde la base viva)
 ```

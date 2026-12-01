@@ -20,14 +20,37 @@ de trabajo impresas con información incompleta o desordenada.
 **MillaOps Hub** centraliza ese flujo en una sola herramienta:
 
 - **Ingesta de Excel (Sigma):** importa el reporte operativo y descarta automáticamente las órdenes
-  de zonas fuera de la jurisdicción autorizada (lista blanca de 27 sucursales).
-- **Matriz de asignación territorial:** un motor de cascada determinista asigna cada orden a un
-  **Técnico Flotante** (servicio específico, prioridad 1) o a un **Técnico General de Carro**
-  (dueño territorial del barrio, prioridad 2).
-- **Despacho en vivo:** tablero con métricas, semáforo de SLA y filtros multi-selección para
+  de zonas fuera de la jurisdicción del distrito activo. La jurisdicción vive en el registro
+  central `src/config/distritos.ts`: **29 sucursales en Cali Sur** y **29 ciudades en el Eje
+  Cafetero**.
+- **Matriz de asignación territorial:** un motor de cascada determinista asigna cada orden al
+  **Operador de Zona (Moto)**, titular del barrio, o a la **Patrulla de Zona (Carro)**, que
+  supervisa a sus operadores. Ver `ARCHITECTURE.md`, invariante 3.
+- **Centro de Mando:** tablero con métricas, semáforo de SLA y filtros multi-selección para
   operar el día a día.
-- **Planillas PDF:** hojas de trabajo por técnico y exportación táctica de la vista actual, con
-  semáforo de SLA sólido y espacio físico para firmas.
+- **Planillas PDF:** hojas de trabajo por técnico y consolidado del distrito (título
+  "Consolidado {distrito}"), con semáforo de SLA sólido y espacio físico para firmas.
+
+---
+
+## Pestañas de la aplicación
+
+La aplicación tiene cinco pestañas. Todas leen y escriben solo sobre el **distrito activo**:
+
+| Pestaña | Qué hace |
+|---------|----------|
+| **Centro de Mando** (pantalla inicial) | Métricas, balance de cuadrillas, radiografía por técnico y planillas. |
+| **Control de Instalaciones** | Órdenes de instalación y traslados, con novedades de puerto y cobertura. |
+| **Cierres Técnicos** | Cierres de la ventana deslizante de 7 días del distrito, persistidos en Supabase. |
+| **Gestión Territorial** | Directorio de técnicos, barrios por operador y categorías de servicios. |
+| **Auditoría de Cierres** | Comparación de dos cortes de Sigma para conciliar cierres por sucursal. |
+
+El distrito se elige con el selector de la cabecera y se recuerda en el navegador
+(`localStorage`, clave `millaops.distritoActivo`). La aplicación no tiene login ni roles de
+usuario.
+
+> El antiguo "Despacho en vivo" (tabla de servicios con métricas) fue **retirado**. El Centro de
+> Mando es la única vista operativa.
 
 ---
 
@@ -72,6 +95,9 @@ cp .env.example .env
 npm run dev
 ```
 
+> `npm run dev` apunta a la base que indique `.env`. Si ese `.env` apunta a producción, las
+> operaciones de escritura afectan datos reales.
+
 ### Scripts disponibles
 
 | Comando | Descripción |
@@ -115,18 +141,21 @@ El esquema y las migraciones viven en `supabase/`:
 
 - `schema.sql` — esquema base, políticas RLS y semilla demo.
 - `seed_matriz_completa.sql` — semilla idempotente de técnicos y matriz.
-- `migration_*.sql` — migraciones incrementales (campos Sigma, índice de coexistencia P1/P2,
-  ciudades activas por técnico, campo de documento).
+- `seed_categorias.sql` — plantilla para regenerar las categorías de servicios desde la base
+  viva (el repositorio no contiene sus datos; ver el encabezado del archivo).
+- `migration_*.sql` — migraciones incrementales. El detalle de cada una (estado y propósito)
+  está en `ARCHITECTURE.md`, sección 1.2.
 
-> Las migraciones marcadas como **pendientes** deben ejecutarse en el **SQL Editor** de Supabase
-> (la API REST de PostgREST no puede ejecutar DDL).
+> Las migraciones se ejecutan en el **SQL Editor** de Supabase (la API REST de PostgREST no puede
+> ejecutar DDL). Antes de desplegar código que dependa de una migración, confirma que ya se aplicó.
 
 ---
 
 ## Documentación
 
-- **`ARCHITECTURE.md`** — dossier de control arquitectónico: modelo de datos, motor de asignación,
-  invariantes del sistema y mapa de archivos.
+- **`ARCHITECTURE.md`** — dossier de control arquitectónico: modelo de datos, migraciones,
+  jurisdicción por distrito, motor de asignación, capa de intake, invariantes y mapa de archivos.
+- **`AGENTS.md`** — reglas de código del proyecto (tipado, carga diferida, verificación).
 
 ---
 
