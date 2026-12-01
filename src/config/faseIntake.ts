@@ -4,7 +4,7 @@ import type { DistritoId } from './distritos'
  * Distritos con módulos y carga de datos habilitados — PUNTO ÚNICO DE CONTROL.
  *
  * Desde la Fase 4 la línea base, los silos, las lecturas y las vistas están
- * confinados por distrito, así que el Eje Cafetero queda habilitado. Un
+ * confinados por distrito, así que el Eje queda habilitado. Un
  * distrito fuera de este conjunto ve "Distrito en preparación" (con la
  * previsualización sin escrituras).
  *

@@ -21,8 +21,7 @@ de trabajo impresas con información incompleta o desordenada.
 
 - **Ingesta de Excel (Sigma):** importa el reporte operativo y descarta automáticamente las órdenes
   de zonas fuera de la jurisdicción del distrito activo. La jurisdicción vive en el registro
-  central `src/config/distritos.ts`: **29 sucursales en Cali Sur** y **29 ciudades en el Eje
-  Cafetero**.
+  central `src/config/distritos.ts`: **29 sucursales en Cali Sur** y **29 ciudades en el Eje**.
 - **Matriz de asignación territorial:** un motor de cascada determinista asigna cada orden al
   **Operador de Zona (Moto)**, titular del barrio, o a la **Patrulla de Zona (Carro)**, que
   supervisa a sus operadores. Ver `ARCHITECTURE.md`, invariante 3.

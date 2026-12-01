@@ -83,7 +83,7 @@ export const DISTRITOS: readonly DistritoConfig[] = [
   },
   {
     id: 'eje',
-    nombre: 'Eje Cafetero',
+    nombre: 'Eje',
     sucursales: [
       'Pereira',
       'Armenia',

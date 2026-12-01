@@ -3,7 +3,7 @@
 1. **Invariantes Inviolables:**
    - Todo cruce territorial usa `limpiarBarrio` y `limpiarTexto` de `src/lib/normalizer.ts`.
    - **Jurisdicción por distrito:** vive en el registro `src/config/distritos.ts`
-     (Cali Sur: 29 sucursales; Eje Cafetero: 29), con sus alias y ciudades excluidas.
+     (Cali Sur: 29 sucursales; Eje: 29), con sus alias y ciudades excluidas.
      Se lee SIEMPRE del distrito activo; nada se fija en Cali.
      - Canonizar la ciudad antes de escribir: `canonicaGlobal`.
      - Vistas y filtros: `canonicaEnDistrito` / `esCiudadDeDistrito`.
