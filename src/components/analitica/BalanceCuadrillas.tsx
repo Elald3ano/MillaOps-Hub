@@ -13,7 +13,7 @@ import {
   Users,
 } from 'lucide-react'
 import type { Servicio, Tecnico } from '../../types'
-import { esServicioLiviano } from '../../lib/tiposServicio'
+import { esResolublePorOperador } from '../../lib/tiposServicio'
 import { limpiarTexto } from '../../lib/normalizer'
 import { canonicaEnDistrito } from '../../config/distritos'
 import { useDistrito } from '../../hooks/useDistrito'
@@ -273,7 +273,7 @@ export function BalanceCuadrillas({
           carga: 'normal' as Carga,
         }
         prev.total += 1
-        if (esServicioLiviano(s.tipo_servicio)) prev.livianos += 1
+        if (esResolublePorOperador(s.tipo_servicio)) prev.livianos += 1
         else prev.pesados += 1
         ciudad.porTecnico.set(s.tecnico_id, prev)
       } else {
@@ -393,7 +393,7 @@ export function BalanceCuadrillas({
         conteoCiudades: new Map<string, number>(),
       }
       prev.total += 1
-      if (esServicioLiviano(s.tipo_servicio)) prev.livianos += 1
+      if (esResolublePorOperador(s.tipo_servicio)) prev.livianos += 1
       else prev.pesados += 1
       if (s.ciudad) {
         prev.ciudades.add(s.ciudad)

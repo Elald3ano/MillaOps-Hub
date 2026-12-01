@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Bike, Truck } from 'lucide-react'
 import type { Servicio } from '../../types'
-import { esServicioLiviano } from '../../lib/tiposServicio'
+import { esResolublePorOperador } from '../../lib/tiposServicio'
 import { cn } from '../../lib/utils'
 import { BarraProgreso, TarjetaAnalitica } from './TarjetaAnalitica'
 
@@ -26,7 +26,7 @@ export function RadarFlotantes({ servicios }: { servicios: Servicio[] }) {
     maxDesglose,
   } = useMemo(() => {
     const total = servicios.length
-    const totalLivianos = servicios.filter((s) => esServicioLiviano(s.tipo_servicio)).length
+    const totalLivianos = servicios.filter((s) => esResolublePorOperador(s.tipo_servicio)).length
     const totalPesados = total - totalLivianos
     const porcentajeLivianos = total === 0 ? 0 : Math.round((totalLivianos / total) * 100)
     const porcentajePesados = total === 0 ? 0 : Math.round((totalPesados / total) * 100)
@@ -34,7 +34,7 @@ export function RadarFlotantes({ servicios }: { servicios: Servicio[] }) {
     // Agrupa TODOS los servicios activos (livianos y pesados).
     const conteo = new Map<string, { cantidad: number; liviano: boolean }>()
     for (const s of servicios) {
-      const liviano = esServicioLiviano(s.tipo_servicio)
+      const liviano = esResolublePorOperador(s.tipo_servicio)
       const prev = conteo.get(s.tipo_servicio)
       if (prev) prev.cantidad += 1
       else conteo.set(s.tipo_servicio, { cantidad: 1, liviano })
@@ -66,7 +66,7 @@ export function RadarFlotantes({ servicios }: { servicios: Servicio[] }) {
     <TarjetaAnalitica
       icon={Bike}
       titulo="Distribución de Servicios y Flota"
-      subtitulo="Motos vs. Patrullas"
+      subtitulo="Operador solo vs. con apoyo de patrulla"
       accion={
         <span className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-500/30 tabular-nums">
           Total {total} órdenes analizadas
@@ -90,7 +90,7 @@ export function RadarFlotantes({ servicios }: { servicios: Servicio[] }) {
           <div className="flex items-center gap-1.5">
             <Bike className="size-4 shrink-0 text-cyan-300" />
             <span className="truncate text-xs font-semibold text-cyan-200">
-              Cuadrilla Liviana (Motos)
+              Operador de zona (moto)
             </span>
           </div>
           <p className="mt-2 text-2xl font-black tracking-tight text-white tabular-nums">
@@ -98,9 +98,9 @@ export function RadarFlotantes({ servicios }: { servicios: Servicio[] }) {
             <span className="ml-1 text-sm font-bold text-cyan-300">({porcentajeLivianos}%)</span>
           </p>
           <p className="mt-1 text-[11px] font-medium text-cyan-300">
-            El {porcentajeLivianos}% de los servicios se pueden resolver en moto.
+            El {porcentajeLivianos}% de los servicios probablemente lo resuelve solo el operador.
           </p>
-          <p className="text-[10px] text-slate-500">Trámites rápidos sin escalera</p>
+          <p className="text-[10px] text-slate-500">Trámites que no requieren escalera ni fibra</p>
         </button>
 
         {/* Patrulla pesada (carro + escalera) */}
@@ -118,7 +118,7 @@ export function RadarFlotantes({ servicios }: { servicios: Servicio[] }) {
           <div className="flex items-center gap-1.5">
             <Truck className="size-4 shrink-0 text-amber-300" />
             <span className="truncate text-xs font-semibold text-slate-300">
-              Patrulla Pesada (Carro + Escalera)
+              Requiere apoyo de patrulla de zona
             </span>
           </div>
           <p className="mt-2 text-2xl font-black tracking-tight text-white tabular-nums">
@@ -126,9 +126,9 @@ export function RadarFlotantes({ servicios }: { servicios: Servicio[] }) {
             <span className="ml-1 text-sm font-bold text-slate-400">({porcentajePesados}%)</span>
           </p>
           <p className="mt-1 text-[11px] font-medium text-amber-300/90">
-            El {porcentajePesados}% requiere patrulla pesada.
+            El {porcentajePesados}% probablemente requiere apoyo de patrulla.
           </p>
-          <p className="text-[10px] text-slate-500">Pareja con vehículo y escalera</p>
+          <p className="text-[10px] text-slate-500">Trabajo en poste, alturas o tendido de fibra</p>
         </button>
       </div>
 
@@ -138,8 +138,8 @@ export function RadarFlotantes({ servicios }: { servicios: Servicio[] }) {
           {filtroFlota === 'todos'
             ? 'Desglose del 100% de servicios activos'
             : filtroFlota === 'liviana'
-              ? 'Desglose de servicios livianos (moto)'
-              : 'Desglose de servicios pesados (patrulla)'}
+              ? 'Resueltos por operador (moto)'
+              : 'Desglose de servicios con apoyo de patrulla'}
         </p>
         <div className="max-h-80 space-y-2.5 overflow-y-auto pr-1.5">
           {desgloseFiltrado.length === 0 ? (
@@ -158,7 +158,7 @@ export function RadarFlotantes({ servicios }: { servicios: Servicio[] }) {
                           : 'bg-slate-700 text-slate-300 ring-1 ring-slate-600',
                       )}
                     >
-                      {d.liviano ? '🛵 Moto' : '🚛 Patrulla'}
+                      {d.liviano ? '🛵 Moto' : '🚛 Apoyo de patrulla'}
                     </span>
                   </span>
                   <span className="shrink-0 text-xs font-semibold text-slate-300 tabular-nums">

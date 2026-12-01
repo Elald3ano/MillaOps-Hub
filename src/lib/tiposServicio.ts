@@ -93,6 +93,10 @@ export const TOTAL_TIPOS_SERVICIO = TIPOS_SERVICIO_OFICIALES.length
 // Todo cruce se hace con `limpiarTexto` (Invariante #1).
 
 // Palabras clave (normalizadas) de trámites livianos resolubles por una moto.
+// LISTA CONGELADA para la Auditoría de Cierres (`esServicioLiviano`): sus
+// conteos se guardan en `auditorias_cierres.datos_resultado`, así que
+// cambiarla altera la comparación con auditorías ya guardadas. Para las vistas
+// en vivo usa `CLAVES_OPERADOR_SOLO` / `esResolublePorOperador`.
 const CLAVES_LIVIANAS = [
   'cambiodeclave', // Cambio de clave / REVISIÓN 1º NIVEL - CAMBIO DE CLAVE
   'cambiodeplan', // Cambio de plan de velocidad
@@ -111,6 +115,30 @@ const CLAVES_LIVIANAS = [
 export function esServicioLiviano(tipo: string): boolean {
   const limpio = limpiarTexto(tipo)
   return CLAVES_LIVIANAS.some((clave) => limpio.includes(clave))
+}
+
+// Claves de servicios que el Operador de Zona resuelve solo (vistas en vivo).
+// Extiende la lista congelada de auditoría sin modificarla.
+const CLAVES_OPERADOR_SOLO = [
+  ...CLAVES_LIVIANAS,
+  'sintoniz', // Sintonización / Sintonizar Decodificador
+  'sinsenaldigital', // Sin señal Digital / Sin Señal Digital FTTH (no "Sin Señal Internet")
+  'instalacionstb', // Instalación STB
+  'cambiodecable', // Cambio De Cable
+  'soportemastv', // Soporte MAS TV
+] as const
+
+/**
+ * ¿El servicio activo probablemente lo resuelve el Operador de Zona sin apoyo
+ * de patrulla? Filtro por palabras clave sobre `CLAVES_OPERADOR_SOLO`.
+ *
+ * Se usa en las vistas en vivo (Radar de flota, Balance de cuadrillas), NO en
+ * la Auditoría de Cierres: ahí sigue `esServicioLiviano` para cuadrar con los
+ * resultados guardados en `auditorias_cierres`.
+ */
+export function esResolublePorOperador(tipo: string): boolean {
+  const limpio = limpiarTexto(tipo)
+  return CLAVES_OPERADOR_SOLO.some((clave) => limpio.includes(clave))
 }
 
 /** ¿El tipo de servicio corresponde a una falla de "Sin Señal"? */
