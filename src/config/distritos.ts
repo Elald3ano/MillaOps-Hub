@@ -55,6 +55,7 @@ export const DISTRITOS: readonly DistritoConfig[] = [
       'Candelaria',
       'Caloto',
       'Cali',
+      'Los Mangos',
       'La Union Valle',
       'La Paila',
       'Bugalagrande',
@@ -65,8 +66,10 @@ export const DISTRITOS: readonly DistritoConfig[] = [
     aliases: {
       Toro: 'Toro Valle',
       Presidente: 'Presidente Valle',
-      'Los Mangos - Cali': 'Cali',
-      'Los Mangos': 'Cali',
+      // Los Mangos es sucursal propia (antes alias de Cali). No hay alias
+      // 'Los Mangos': tendría la misma clave que la sucursal y la validación
+      // de arranque lo rechazaría como duplicado.
+      'Los Mangos - Cali': 'Los Mangos',
       // `limpiarTexto` normaliza tildes: "La Unión", "La Unión Valle" y
       // "Unión Valle" caen en las mismas claves.
       'La Union': 'La Union Valle',
