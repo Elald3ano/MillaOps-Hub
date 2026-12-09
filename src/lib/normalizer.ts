@@ -20,15 +20,53 @@ export function limpiarTexto(str: string | null | undefined): string {
 }
 
 /**
+ * Etiquetas de estado que Sigma añade AL FINAL de la sucursal, tras "·".
+ * "fuera del cuadro" marca un desarrollo (urbanización nueva): operativamente
+ * es la misma ciudad, así que la etiqueta se descarta y no se guarda.
+ */
+export const ETIQUETAS_ESTADO_SIGMA = ['fuera del cuadro'] as const
+
+/** Forma comparable de una etiqueta: minúsculas, sin tildes, espacios colapsados. */
+function formaEtiqueta(texto: string): string {
+  return texto
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+const ETIQUETAS_NORMALIZADAS = new Set<string>(ETIQUETAS_ESTADO_SIGMA.map(formaEtiqueta))
+
+/**
+ * Quita las etiquetas de estado de Sigma que estén al final del texto.
+ * Ejemplo: "Los Mangos - Cali · fuera del cuadro" → "Los Mangos - Cali"
+ * Ejemplo: "fuera del cuadro" → "" (solo la etiqueta)
+ * Un texto sin etiqueta se devuelve intacto.
+ */
+function quitarEtiquetasEstadoSigma(texto: string): string {
+  let resto = texto
+  for (;;) {
+    const idx = resto.lastIndexOf('·')
+    const cola = idx === -1 ? resto : resto.slice(idx + 1)
+    if (!ETIQUETAS_NORMALIZADAS.has(formaEtiqueta(cola))) return resto
+    resto = idx === -1 ? '' : resto.slice(0, idx)
+  }
+}
+
+/**
  * Elimina el prefijo de operación que Sigma antepone a la sucursal desde el
- * reporte unificado multioperación: `"<Operación> · <Ciudad>"`.
+ * reporte unificado multioperación: `"<Operación> · <Ciudad>"`. Antes descarta
+ * las etiquetas de estado finales (`ETIQUETAS_ESTADO_SIGMA`).
  * Ejemplo: "Legon · Tulua" → "Tulua"
  * Ejemplo: "Tulua" → "Tulua" (sin separador, se conserva)
+ * Ejemplo: "Los Mangos - Cali · fuera del cuadro" → "Los Mangos - Cali"
  */
 export function limpiarPrefijoOperacion(sucursal: string | null | undefined): string {
   if (!sucursal) return ''
-  const idx = sucursal.lastIndexOf('·')
-  return (idx === -1 ? sucursal : sucursal.slice(idx + 1)).trim()
+  const sinEtiqueta = quitarEtiquetasEstadoSigma(sucursal)
+  const idx = sinEtiqueta.lastIndexOf('·')
+  return (idx === -1 ? sinEtiqueta : sinEtiqueta.slice(idx + 1)).trim()
 }
 
 // Expresión regular que detecta prefijos comerciales de nodo:
