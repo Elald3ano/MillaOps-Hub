@@ -1,4 +1,4 @@
-import { isAuthApiError, isAuthRetryableFetchError } from '@supabase/supabase-js'
+import { isAuthApiError, isAuthError, isAuthRetryableFetchError } from '@supabase/supabase-js'
 
 export const MENSAJE_CREDENCIALES = 'Correo o contraseña incorrectos'
 export const MENSAJE_RED = 'No se pudo conectar. Intenta de nuevo.'
@@ -20,4 +20,21 @@ export function mensajeDeErrorLogin(error: unknown): string {
   }
   // Excepción distinta de un error de Auth (p. ej. `fetch` falló antes de llegar).
   return MENSAJE_RED
+}
+
+/**
+ * Diagnóstico del login: SOLO en desarrollo (`import.meta.env.DEV`) registra el
+ * código y el estado reales de auth-js, que la pantalla oculta a propósito. En
+ * producción no registra nada (el bundler elimina el cuerpo). Nunca incluye el
+ * correo, la contraseña ni el mensaje del error.
+ */
+export function registrarErrorLoginEnDev(error: unknown): void {
+  if (!import.meta.env.DEV) return
+  if (isAuthError(error)) {
+    console.warn('[auth] login falló', { code: error.code, status: error.status })
+  } else {
+    console.warn('[auth] login falló (no es un error de Auth)', {
+      tipo: error instanceof Error ? error.name : typeof error,
+    })
+  }
 }

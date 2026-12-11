@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { Layers, LogIn } from 'lucide-react'
-import { mensajeDeErrorLogin } from '../../lib/authErrores'
+import { mensajeDeErrorLogin, registrarErrorLoginEnDev } from '../../lib/authErrores'
 import { supabase } from '../../lib/supabase'
 
 /** Pantalla de acceso (usuario único compartido). Sin registro ni recuperación. */
@@ -24,10 +24,12 @@ export function LoginForm({ aviso }: { aviso?: string | null }) {
       // Con éxito, `AuthGate` recibe la sesión por `onAuthStateChange` y
       // desmonta este formulario: no hay nada más que hacer aquí.
       if (falla) {
+        registrarErrorLoginEnDev(falla)
         setError(mensajeDeErrorLogin(falla))
         setClave('')
       }
     } catch (excepcion) {
+      registrarErrorLoginEnDev(excepcion)
       setError(mensajeDeErrorLogin(excepcion))
       setClave('')
     } finally {
