@@ -10,6 +10,7 @@ import { AuditoriaCierresDashboard } from './components/cierres/AuditoriaCierres
 import { ToastContainer, type Toast, type ToastVariant } from './components/ToastContainer'
 import { PdfExportModal } from './components/PdfExportModal'
 import { SelectorDistrito } from './components/SelectorDistrito'
+import { MenuSesion } from './components/auth/MenuSesion'
 import { DistritoEnPreparacion } from './components/DistritoEnPreparacion'
 import { useDistrito } from './hooks/useDistrito'
 import { distritoConDatosHabilitados } from './config/faseIntake'
@@ -470,6 +471,9 @@ function App() {
             {/* Distrito activo: bloqueado mientras se procesa un informe, para
                 que la carga en curso no cambie de distrito a mitad de camino. */}
             <SelectorDistrito deshabilitado={procesando} />
+
+            {/* Sesión: correo y "Salir". También bloqueada durante una carga. */}
+            <MenuSesion deshabilitado={procesando} />
 
             {!distritoBloqueado && (
             <>

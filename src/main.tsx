@@ -2,6 +2,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import { AppPorDistrito } from './AppPorDistrito.tsx'
+import { AuthGate } from './components/auth/AuthGate.tsx'
 import { ErrorBoundary } from './components/ErrorBoundary.tsx'
 import { DistritoProvider } from './context/DistritoProvider.tsx'
 
@@ -14,9 +15,11 @@ if (!rootElement) {
 createRoot(rootElement).render(
   <StrictMode>
     <ErrorBoundary>
-      <DistritoProvider>
-        <AppPorDistrito />
-      </DistritoProvider>
+      <AuthGate>
+        <DistritoProvider>
+          <AppPorDistrito />
+        </DistritoProvider>
+      </AuthGate>
     </ErrorBoundary>
   </StrictMode>,
 )
